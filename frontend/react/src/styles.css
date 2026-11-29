@@ -3252,7 +3252,31 @@ a.room-action.connections-source, .connections-state button, .song-fallback-link
 
 /* Artist overview shares the room's panels, type, and playback actions. */
 .artist-page .music-profile { gap: var(--space-8); }
-.music-profile-navigation { justify-self: start; }
+.music-profile-back {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: var(--space-3);
+  max-inline-size: 100%;
+  min-block-size: var(--action-height);
+  padding: 0 var(--space-2) 0 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--font-md);
+  font-weight: var(--weight-medium);
+  text-align: start;
+}
+.music-profile-back .room-icon { flex: none; }
+@media (max-width: 650px) {
+  .music-profile-back { min-block-size: var(--touch-target); }
+}
+.music-profile-back span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.music-profile-back:is(:hover, :focus-visible) { color: var(--accent-ink); }
+.music-profile-back:hover span { text-decoration: underline; text-underline-offset: .2em; }
+.music-profile-back:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .artist-catalog-status { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-5); }
 .artist-catalog-status p { margin: 0; color: var(--muted); }
 .artist-overview { display: grid; gap: var(--space-11); min-width: 0; }
@@ -3376,7 +3400,6 @@ a.room-action.connections-source, .connections-state button, .song-fallback-link
 .artist-featured-release strong { display: block; font-size: var(--font-xl); overflow-wrap: anywhere; }
 .artist-featured-release small, .artist-release-card small { color: var(--muted); }
 .artist-featured-release:hover strong, .artist-release-card:hover strong { color: var(--accent); text-decoration: underline; }
-.artist-release-filters { display: flex; flex-wrap: wrap; gap: var(--space-3); }
 .artist-release-shelf {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(120px, 100%), 1fr));

@@ -2332,7 +2332,7 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, sqlite3.Error):
             return self.error_json("The room's discovery settings are unavailable.", HTTPStatus.SERVICE_UNAVAILABLE)
 
-    def _music_profile(self, match, profile):
+    def _music_profile(self, match, profile, query=""):
         context, index, kind, identity = match.groups()
         current = catalog
         seed = None
@@ -2349,6 +2349,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.error_json("Unknown song", HTTPStatus.NOT_FOUND)
         elif not valid_id(identity):
             return self.error_json("Choose a MusicBrainz artist or album.")
+        if kind == "artist-catalog" and (offset := parse_qs(query, keep_blank_values=True).get("release_offset")) is not None:
+            if len(offset) != 1 or not re.fullmatch(r"[1-9][0-9]{0,7}", offset[0]):
+                return self.error_json("Choose a valid release offset.")
+            try:
+                return self.json_response(music_profiles.artist_release_page(identity, int(offset[0])))
+            except (ConnectionsBusy, OSError, ValueError, sqlite3.Error):
+                return self.error_json("MusicBrainz releases are temporarily unavailable.", HTTPStatus.SERVICE_UNAVAILABLE)
         records = [row for row in current.records if row.get("active", True)
                    and (profile is None or member_record(row["index"], current) is not None)]
         try:
@@ -3031,7 +3038,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.error_json("This branch could not load. Try again.", HTTPStatus.SERVICE_UNAVAILABLE)
         music_profile = PROFILE_PATH.fullmatch(path)
         if music_profile:
-            return self._music_profile(music_profile, profile)
+            return self._music_profile(music_profile, profile, parsed.query)
         connection = CONNECTION_PATH.fullmatch(path)
         if connection:
             return self._artist_connections(connection, profile)

@@ -244,6 +244,17 @@ def seed_state(app):
     asleep = {"id": PROFILE_ASLEEP, "title": "Asleep", "length": 48000, "artist-credit": credit, "releases": [edition]}
     missing = {"id": PROFILE_MISSING, "title": "New Song", "length": 60000, "artist-credit": credit}
     query = f'recording:{quote_search("Asleep")} AND artist:{quote_search("The Smiths")}'
+    extra_releases = [
+        {**album, "id": f"f0000000-0000-0000-0000-{index:012x}",
+         "title": f"Fixture compilation {index}", "first-release-date": f"201{index}",
+         "secondary-types": ["Compilation"]}
+        for index in range(1, 7)
+    ]
+    release_preview = [
+        {**album, "first-release-date": "2005"}, *extra_releases,
+    ]
+    later_release = {**album, "id": "f0000000-0000-0000-0000-000000000007",
+                     "title": "Later catalog release", "first-release-date": "2000"}
     catalog_only = {**missing, "id": PROFILE_CATALOG_ONLY, "title": "Catalog Only"}
     artist_query = f'artist:{quote_search("The Smiths")} OR alias:{quote_search("The Smiths")}'
     profile_cache = {
@@ -258,7 +269,15 @@ def seed_state(app):
             "begin-area": {"name": "Manchester"}, "life-span": {"begin": "1982", "end": "1987"},
             "genres": [{"name": "indie rock"}],
         },
-        f"music-profile:artist-catalog:release-group:{PROFILE_ARTIST}": [album, single],
+        f"music-profile:artist-catalog:release-group:{PROFILE_ARTIST}": {
+            "release-groups": release_preview, "release-group-count": 9,
+        },
+        f"music-profile:artist-catalog:release-group:{PROFILE_ARTIST}:7": {
+            "release-groups": [later_release, {**single, "first-release-date": "2004"}], "release-group-count": 9,
+        },
+        f"music-profile:artist-catalog:release-group:{PROFILE_ARTIST}:type:single|ep": {
+            "release-groups": [{**single, "first-release-date": "2004"}], "release-group-count": 1,
+        },
         f"music-profile:artist-catalog:recording:{PROFILE_ARTIST}": [asleep, catalog_only],
         f"artist-popularity:recordings:{PROFILE_ARTIST}": [
             {"recording_mbid": PROFILE_MISSING, "recording_name": "New Song", "artist_name": "The Smiths",
@@ -4554,8 +4573,13 @@ def run_browser(server, output):
                 profiles_panel.get_by_role("status").filter(has_text="Loading artist").wait_for()
                 assert profiles.get_by_role("dialog", name="Asleep").count() == 0
                 assert profiles.locator("main .artist-page").is_visible()
-                back_to_room = profiles_panel.get_by_role("button", name="Back to previous view")
+                back_to_room = profiles_panel.get_by_role("button", name="Back to Library")
                 assert back_to_room.evaluate("(el) => document.activeElement === el"), "Artist navigation did not take focus"
+                assert back_to_room.inner_text() == "Library"
+                assert back_to_room.evaluate("""el => {
+                    const style = getComputedStyle(el);
+                    return style.borderTopWidth === '0px' && el.offsetWidth < el.parentElement.clientWidth / 2;
+                }"""), "Artist return link should be borderless and fit its label"
                 assert profiles_panel.locator(".artist-overview-hero").is_visible()
                 assert profiles_panel.locator(".music-profile-track[data-loading][data-ranked]").count() == 4
                 profiles.screenshot(path=str(output / "music-profile-artist-loading.png"))
@@ -4564,7 +4588,7 @@ def run_browser(server, output):
                 profiles_panel.get_by_role("heading", name="The Smiths", level=1).wait_for()
                 profiles_panel.get_by_text("Group · Manchester · 1982–1987", exact=True).wait_for()
                 profiles_panel.get_by_text("indie rock", exact=True).wait_for()
-                back_to_room.click()
+                back_to_room.press("Enter")
                 song_title = row.get_by_role("button", name="Asleep", exact=True)
                 song_title.wait_for()
                 profiles.wait_for_function("document.activeElement.dataset.profileOrigin?.startsWith('song-')")
@@ -4587,27 +4611,57 @@ def run_browser(server, output):
                 profiles_panel.get_by_role("region", name="Popular albums").wait_for()
                 profiles_panel.get_by_role("region", name="Other popular releases").wait_for()
                 discography = profiles_panel.get_by_role("region", name="Discography")
-                discography.get_by_role("button", name="Singles & EPs").click()
+                all_releases = discography.get_by_role("button", name="Show all releases", exact=True)
+                all_releases.wait_for()
+                assert discography.get_by_role("listitem").count() == 6
                 assert discography.get_by_role("button", name=re.compile(r"^Another Single")).is_visible()
-                assert not discography.get_by_role("button", name=re.compile(r"^Louder Than Bombs")).count()
-                discography.get_by_role("button", name="Albums", exact=True).click()
+                assert discography.get_by_role("button", name=re.compile(r"^Louder Than Bombs")).is_visible()
+                assert not discography.get_by_role("group", name="Release type").count()
+                assert all_releases.get_attribute("aria-expanded") == "false"
+                with profiles.expect_request(lambda request: "release_offset=7" in request.url) as release_request:
+                    all_releases.click()
+                assert f"artist-catalog/{PROFILE_ARTIST}" in release_request.value.url
+                discography.get_by_role("button", name=re.compile(r"^Later catalog release")).wait_for()
+                assert discography.get_by_role("listitem").count() == 9
+                fewer_releases = discography.get_by_role("button", name="Show fewer releases", exact=True)
+                assert fewer_releases.get_attribute("aria-expanded") == "true"
                 profiles.screenshot(path=str(output / "music-profile-artist.png"))
                 profiles.set_viewport_size({"width": 390, "height": 844})
                 assert profiles_panel.evaluate("(el) => el.scrollWidth <= el.clientWidth + 1"), "Artist overview overflows"
+                fewer_releases.click()
+                assert discography.get_by_role("listitem").count() == 6
+                all_releases.click()
+                assert discography.get_by_role("listitem").count() == 9
                 profiles.screenshot(path=str(output / "music-profile-artist-mobile.png"))
+                later_path = "**/api/music-profile/release-group/f0000000-0000-0000-0000-000000000007"
+                profiles.route(later_path, lambda route: route.fulfill(json={
+                    "kind": "album", "title": "Later catalog release", "tracks": [],
+                }))
+                later_item = discography.get_by_role("button", name=re.compile(r"^Later catalog release"))
+                later_item.click()
+                profiles_panel.get_by_role("heading", name="Later catalog release", exact=True).wait_for()
+                profiles_panel.get_by_role("button", name="Back to The Smiths", exact=True).click()
+                later_item.wait_for()
+                assert fewer_releases.get_attribute("aria-expanded") == "true"
+                profiles.unroute(later_path)
                 album_release = discography.get_by_role("button", name=re.compile(r"^Louder Than Bombs"))
                 release_path = f"**/api/music-profile/release-group/{PROFILE_ALBUM}"
                 profiles.route(release_path, lambda route: pending_album.append(route))
                 profiles.emulate_media(reduced_motion="reduce")
                 album_release.click()
                 loading_rows = check_album_skeleton("music-profile-album-loading-phone.png")
+                back_to_artist = profiles_panel.get_by_role("button", name="Back to The Smiths", exact=True)
+                assert back_to_artist.inner_text() == "The Smiths"
+                assert back_to_artist.evaluate("""el =>
+                    el.offsetHeight >= 44 && el.offsetWidth < el.parentElement.clientWidth / 2
+                """), "The album's return link should stay compact with a phone-sized touch target"
                 line = profiles_panel.locator(".music-profile-track[data-loading] .ui-skeleton-line").first
                 assert line.evaluate("(el) => getComputedStyle(el).animationName") == "none"
                 pending_album.pop().continue_()
                 profiles.unroute(release_path)
                 check_album_alignment(loading_rows)
                 profiles.emulate_media(reduced_motion="no-preference")
-                profiles_panel.get_by_role("button", name="Back", exact=True).click()
+                back_to_artist.click()
                 album_release.click()
                 profiles.get_by_role("heading", name="Track list").wait_for()
                 scroll_top = profiles.evaluate("window.scrollY")
@@ -4618,7 +4672,7 @@ def run_browser(server, output):
                     profiles_panel.get_by_role("button", name="Play Asleep", exact=True).click()
                 assert playing.value.post_data_json["op"] == "play_album"
                 assert playing.value.post_data_json["track_ids"] == [index]
-                profiles_panel.get_by_role("button", name="Back", exact=True).click()
+                back_to_artist.click()
                 back_to_room.click()
                 player_album = profiles.locator(".player").get_by_role(
                     "button", name="Open album Louder Than Bombs", exact=True)
@@ -4665,7 +4719,7 @@ def run_browser(server, output):
                 pending_request.pop().continue_()
                 profiles.get_by_role("button", name="Confirm and search", exact=True).wait_for()
                 item.ok = True
-                item.detail = "Standalone artist page on desktop and phone, MusicBrainz facts and missing recordings, discography, playback, and copy requests"
+                item.detail = "Standalone artist page on desktop and phone, MusicBrainz facts, missing recordings, release disclosure and pagination, playback, and copy requests"
             except Exception:
                 item.detail = traceback.format_exc()
             finally:

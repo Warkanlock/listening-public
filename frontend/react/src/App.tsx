@@ -68,6 +68,8 @@ const NAV_GROUPS: readonly { title: string; items: readonly NavItem[] }[] = [
   ] },
 ];
 
+const NAV_ITEMS = NAV_GROUPS.flatMap(group => group.items);
+
 function Sidebar({ named }: { named: boolean }) {
   const store = useStore();
   const [navOpen, setNavOpen] = useState(false);
@@ -371,6 +373,13 @@ function Shell({ role }: { role: RoomRole }) {
   }, [store, controller]);
 
   const { downloadTray, formatPicker } = store.requestsSlice;
+  const artistPage = store.artistPage;
+  const returnPlaylist = artistPage?.from === "all"
+    ? store.overview?.playlists.find(playlist => playlist.id === store.playlist)
+    : undefined;
+  const artistReturnLabel = artistPage?.from === "all" && isDestinationFilter(store.filter)
+    ? DESTINATION_DESCRIPTORS[store.filter].navLabel
+    : returnPlaylist?.name ?? NAV_ITEMS.find(item => item.view === artistPage?.from)?.label ?? "Insights";
   const picker = formatPicker && <RequestFormatPicker key={`${formatPicker.id}/${formatPicker.format_revision}`} row={formatPicker} />;
   return (
     <PlaylistComposer named={named}><div className={`app-shell${store.queueOpen ? " queue-visible" : ""}`}>
@@ -380,8 +389,9 @@ function Shell({ role }: { role: RoomRole }) {
         <div className="room-content" hidden={store.roomConnection !== "ready"}>
           <Topbar controller={controller} role={role} />
           {store.view === "all" ? <Collection /> : null}
-          {store.view === "artist" && store.artistPage && <ArtistPage key={store.artistPage.id}
-            target={store.artistPage} resetScroll={() => {
+          {store.view === "artist" && artistPage && <ArtistPage key={artistPage.id}
+            target={artistPage} returnLabel={artistReturnLabel}
+            resetScroll={() => {
               if (matchMedia("(max-width: 650px)").matches) window.scrollTo(0, 0);
               else mainRef.current?.scrollTo(0, 0);
             }} />}

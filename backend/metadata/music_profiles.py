@@ -259,13 +259,40 @@ class MusicProfiles:
         if not self.catalog_slots.acquire(blocking=False):
             raise ConnectionsBusy
         try:
-            groups = self.artist_browse("release-group", identity, "artist-credits", CATALOG_RELEASE_LIMIT)
-            recordings = self.artist_browse("recording", identity, "artist-credits", CATALOG_RECORDING_LIMIT)
+            groups, next_offset = self.artist_browse(
+                "release-group", identity, "artist-credits", CATALOG_RELEASE_LIMIT)
+            releases = self.catalog_releases(identity, groups or [])
+            preview = self.complete_release_preview(identity, releases) if next_offset else []
+            recordings, _ = self.artist_browse("recording", identity, "artist-credits", CATALOG_RECORDING_LIMIT)
         finally:
             self.catalog_slots.release()
         return {"tracks": self.catalog_tracks(identity, recordings or [], records, status),
-                "releases": self.catalog_releases(identity, groups or []),
+                "releases": releases, "preview_releases": preview, "next_release_offset": next_offset,
                 "releases_unavailable": groups is None, "recordings_unavailable": recordings is None}
+
+    def complete_release_preview(self, identity, releases):
+        types = {release["detail"] for release in releases}
+        preview = []
+        for group_types, filter_value in (({"Album"}, "album"), ({"Single", "EP"}, "single|ep")):
+            if types & group_types:
+                continue
+            groups, _ = self.artist_browse("release-group", identity, "artist-credits", 5, release_type=filter_value)
+            matching = [release for release in self.catalog_releases(identity, groups or [])
+                        if release["detail"] in group_types]
+            preview.extend(matching[:1])
+        return preview
+
+    def artist_release_page(self, identity, offset):
+        if not self.catalog_slots.acquire(blocking=False):
+            raise ConnectionsBusy
+        try:
+            groups, next_offset = self.artist_browse(
+                "release-group", identity, "artist-credits", CATALOG_RELEASE_LIMIT, offset=offset)
+        finally:
+            self.catalog_slots.release()
+        if groups is None:
+            raise OSError("MusicBrainz releases are temporarily unavailable.")
+        return {"releases": self.catalog_releases(identity, groups), "next_release_offset": next_offset}
 
     @staticmethod
     def catalog_releases(identity, groups):
@@ -277,19 +304,38 @@ class MusicProfiles:
         ]
         return sorted(releases, key=lambda item: (item["year"], item["title"]), reverse=True)
 
-    def artist_browse(self, kind, identity, includes, limit):
-        def fetch():
-            data = self.connections.metadata.musicbrainz(kind, {
-                "fmt": "json", "artist": identity, "inc": includes, "limit": limit,
-            })
-            if not isinstance(data, dict) or not isinstance(data.get(kind + "s"), list):
-                raise ValueError("MusicBrainz returned an unexpected artist catalog")
-            return data[kind + "s"]
+    def artist_browse(self, kind, identity, includes, limit, *, offset=0, release_type=""):
+        field = kind + "s"
 
+        def fetch():
+            params = {"fmt": "json", "artist": identity, "inc": includes, "limit": limit}
+            if offset:
+                params["offset"] = offset
+            if release_type:
+                params["type"] = release_type
+            data = self.connections.metadata.musicbrainz(kind, params)
+            if not isinstance(data, dict) or not isinstance(data.get(field), list):
+                raise ValueError("MusicBrainz returned an unexpected artist catalog")
+            return data
+
+        key = f"music-profile:artist-catalog:{kind}:{identity}"
+        if offset:
+            key += f":{offset}"
+        if release_type:
+            key += f":type:{release_type}"
         try:
-            return items(self.connections.metadata.cached(f"music-profile:artist-catalog:{kind}:{identity}", 86400, fetch))
+            data = self.connections.metadata.cached(key, 86400, fetch)
         except (OSError, ValueError):
-            return None
+            return None, None
+        if isinstance(data, list):
+            rows, count = data, None
+        elif isinstance(data, dict) and isinstance(data.get(field), list):
+            rows, count = data[field], data.get(kind + "-count")
+        else:
+            return None, None
+        cursor = offset + len(rows)
+        more = cursor < count if type(count) is int else len(rows) == limit
+        return items(rows), cursor if rows and more else None
 
     @staticmethod
     def catalog_tracks(artist_id, recordings, records, status):

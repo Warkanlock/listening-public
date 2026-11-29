@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api, BUSY_STATUSES, statusLabel, time, type Mp3Retry, type RequestRow } from "../api";
 import { canChooseFormat, needsCopyChoice, requestStage, requestStageLabel } from "../requestState";
 import { useStore } from "../store";
@@ -14,7 +14,8 @@ type Related = { id: string; title: string; detail?: string; year?: string };
 type Release = Related & { cover?: string; listens?: number };
 type LibraryAlbum = { title: string; track_id: number; cover?: string; plays?: number };
 type Highlights = { tracks: Track[]; albums: Release[]; releases: Release[] };
-type ArtistCatalog = { tracks: Track[]; releases: Release[]; releases_unavailable: boolean; recordings_unavailable: boolean };
+type ReleasePage = { releases: Release[]; next_release_offset?: number | null };
+type ArtistCatalog = ReleasePage & { tracks: Track[]; preview_releases?: Release[]; releases_unavailable: boolean; recordings_unavailable: boolean };
 type Track = {
   track_id?: number; ready?: boolean; title: string; artist: string; album: string;
   duration: number; musicbrainz_id: string; version?: string; disc?: number; number?: string; request?: RequestRow; library_only?: boolean;
@@ -167,8 +168,8 @@ function libraryTile(release: LibraryAlbum): ReleaseTile {
   return { ...release, target: { kind: "album", id: release.track_id, title: release.title } };
 }
 
-function ReleaseShelf({ releases, open }: { releases: ReleaseTile[]; open: (target: Target) => void }) {
-  return <ul className="artist-release-shelf">{releases.map(release => (
+function ReleaseShelf({ releases, open, id }: { releases: ReleaseTile[]; open: (target: Target) => void; id?: string }) {
+  return <ul id={id} className="artist-release-shelf">{releases.map(release => (
     <li key={`${release.target.kind}:${release.target.id}`}>
       <button type="button" className="artist-release-card" onClick={() => open(release.target)}>
         <span className="artist-cover artist-release-cover" aria-hidden="true">
@@ -183,14 +184,23 @@ function ReleaseShelf({ releases, open }: { releases: ReleaseTile[]; open: (targ
   ))}</ul>;
 }
 
-const releaseFilters = [
-  { label: "All releases", types: [] },
-  { label: "Albums", types: ["Album"] },
-  { label: "Singles & EPs", types: ["Single", "EP"] },
-  { label: "Compilations", types: ["Compilation"] },
-];
+const RELEASE_PREVIEW_COUNT = 6;
+type ReleaseDisclosure = { expanded: boolean; additional: ReleasePage | null; failed: boolean };
+const collapsedReleases: ReleaseDisclosure = { expanded: false, additional: null, failed: false };
 
-function ArtistOverview({ profile, open }: { profile: Profile; open: (target: Target) => void }) {
+function previewReleases(releases: Release[]) {
+  const album = releases.find(release => release.detail === "Album");
+  const single = releases.find(release => release.detail === "Single" || release.detail === "EP");
+  return [...new Set([album, single, ...releases])].filter(release => release !== undefined)
+    .slice(0, RELEASE_PREVIEW_COUNT);
+}
+
+function ArtistOverview({ profile, open, releaseDisclosure, updateReleases }: {
+  profile: Profile;
+  open: (target: Target) => void;
+  releaseDisclosure: ReleaseDisclosure;
+  updateReleases: (update: (previous: ReleaseDisclosure) => ReleaseDisclosure) => void;
+}) {
   const store = useStore();
   const id = useId();
   const [highlights, setHighlights] = useState<Highlights | null>(null);
@@ -200,11 +210,19 @@ function ArtistOverview({ profile, open }: { profile: Profile; open: (target: Ta
   const [showCatalogSongs, setShowCatalogSongs] = useState(false);
   const [showSongs, setShowSongs] = useState(false);
   const [showLibrary, setShowLibrary] = useState(false);
-  const [showReleases, setShowReleases] = useState(false);
-  const [filter, setFilter] = useState(releaseFilters[0]);
+  const { expanded: showReleases, additional: additionalReleases, failed: releaseLoadFailed } = releaseDisclosure;
+  const releaseToggle = useRef<HTMLButtonElement>(null);
   const [playing, setPlaying] = useState(false);
   const localAlbums = profile.library_albums ?? [];
   const catalogReleases = catalog?.releases ?? [];
+  const previewExtras = catalog?.preview_releases ?? [];
+  const nextReleaseOffset = additionalReleases ? additionalReleases.next_release_offset : catalog?.next_release_offset;
+  const canExpandReleases = catalogReleases.length > RELEASE_PREVIEW_COUNT || !!catalog?.next_release_offset;
+  const allReleases = showReleases && (additionalReleases || previewExtras.length > 0)
+    ? [...new Map([...previewExtras, ...catalogReleases, ...(additionalReleases?.releases ?? [])]
+      .map(release => [release.id, release])).values()]
+      .sort((a, b) => (b.year ?? "").localeCompare(a.year ?? "") || b.title.localeCompare(a.title))
+    : catalogReleases;
   const catalogSongs = catalog?.tracks.filter(track => playableRef(track, requestFor(track, store.requestRows)) === undefined) ?? [];
   const popular = highlights?.tracks ?? [];
   const popularAlbums = highlights?.albums ?? [];
@@ -227,9 +245,6 @@ function ArtistOverview({ profile, open }: { profile: Profile; open: (target: Ta
     : playedRelease ? "Most played release" : latestRelease ? "From the MusicBrainz catalog" : "From your library";
   const hasLocalRanking = matchedTracks.some(track => !!track.plays);
   const songHeading = showingPopular ? "Popular songs" : hasLocalRanking ? "Most played here" : "Songs in your library";
-  const filters = releaseFilters.filter(option => !option.types.length
-    || catalogReleases.some(release => option.types.includes(release.detail ?? "")));
-  const filtered = filter.types.length ? catalogReleases.filter(release => filter.types.includes(release.detail ?? "")) : catalogReleases;
   const library = profile.library;
   const lifespan = profile.begin_year && (profile.end_year ? `${profile.begin_year}–${profile.end_year}`
     : profile.detail === "Person" ? `Born ${profile.begin_year}`
@@ -248,6 +263,27 @@ function ArtistOverview({ profile, open }: { profile: Profile; open: (target: Ta
       .finally(() => { if (!controller.signal.aborted) setCatalogLoading(false); });
     return () => controller.abort();
   }, [profile.identity, catalogAttempt]);
+
+  useEffect(() => {
+    if (!showReleases || !nextReleaseOffset || !profile.identity || releaseLoadFailed) return;
+    const controller = new AbortController();
+    void api<ReleasePage>(
+      `/api/music-profile/artist-catalog/${profile.identity}?release_offset=${nextReleaseOffset}`,
+      { signal: controller.signal },
+    ).then(page => {
+      if (controller.signal.aborted) return;
+      updateReleases(previous => ({
+        ...previous,
+        additional: {
+          releases: [...(previous.additional?.releases ?? []), ...page.releases],
+          next_release_offset: page.next_release_offset,
+        },
+      }));
+    }).catch(() => {
+      if (!controller.signal.aborted) updateReleases(previous => ({ ...previous, failed: true }));
+    });
+    return () => controller.abort();
+  }, [showReleases, nextReleaseOffset, profile.identity, releaseLoadFailed, updateReleases]);
 
   useEffect(() => {
     if (!profile.identity) return;
@@ -353,18 +389,23 @@ function ArtistOverview({ profile, open }: { profile: Profile; open: (target: Ta
         setCatalogAttempt(attempt => attempt + 1);
       }}>Retry catalog</RoomAction>
     </div>}
-    {catalogReleases.length > 0 && <section className="artist-overview-section" aria-labelledby={`${id}-discography`}>
+    {(catalogReleases.length > 0 || canExpandReleases) && <section className="artist-overview-section" aria-labelledby={`${id}-discography`}>
       <header className="artist-section-head">
         <h2 id={`${id}-discography`}>Discography</h2>
-        {filtered.length > 6 && <RoomAction aria-expanded={showReleases} onClick={() => setShowReleases(!showReleases)}>
-          {showReleases ? "Show fewer releases" : "Show more releases"}
+        {canExpandReleases && <RoomAction ref={releaseToggle} aria-expanded={showReleases} aria-controls={`${id}-releases`}
+          onClick={() => updateReleases(previous => ({ ...previous, expanded: !previous.expanded, failed: false }))}>
+          {showReleases ? "Show fewer releases" : "Show all releases"}
         </RoomAction>}
       </header>
-      {filters.length > 1 && <div className="filter-tabs artist-release-filters" role="group" aria-label="Release type">
-        {filters.map(option => <RoomAction key={option.label} primary={filter === option} aria-pressed={filter === option}
-          onClick={() => { setFilter(option); setShowReleases(false); }}>{option.label}</RoomAction>)}
-      </div>}
-      <ReleaseShelf releases={(showReleases ? filtered : filtered.slice(0, 6)).map(catalogTile)} open={open} />
+      {showReleases && nextReleaseOffset && (releaseLoadFailed ? <div className="artist-catalog-status">
+        <p role="status">More releases couldn’t load.</p>
+        <RoomAction onClick={() => {
+          releaseToggle.current?.focus({ preventScroll: true });
+          updateReleases(previous => ({ ...previous, failed: false }));
+        }}>Retry releases</RoomAction>
+      </div> : <LoadingStatus>Loading more releases…</LoadingStatus>)}
+      <ReleaseShelf id={`${id}-releases`}
+        releases={(showReleases ? allReleases : previewReleases([...previewExtras, ...catalogReleases])).map(catalogTile)} open={open} />
     </section>}
     {catalogSongs.length > 0 && <section className="artist-overview-section" aria-labelledby={`${id}-catalog-songs`}>
       <header className="artist-section-head"><div>
@@ -397,11 +438,11 @@ function ArtistOverview({ profile, open }: { profile: Profile; open: (target: Ta
   </div>;
 }
 
-export function MusicProfile({ root, cache, resetScroll, onBack }: {
+export function MusicProfile({ root, cache, resetScroll, returnTo }: {
   root: Target;
   cache: Map<string, Profile>;
   resetScroll: () => void;
-  onBack?: () => void;
+  returnTo?: { label: string; open: () => void };
 }) {
   const store = useStore();
   const [trail, setTrail] = useState<Target[]>([root]);
@@ -412,11 +453,18 @@ export function MusicProfile({ root, cache, resetScroll, onBack }: {
   const [retry, setRetry] = useState(0);
   const current = trail.at(-1)!;
   const path = `/api/music-profile/${current.kind === "artist" ? "artist-page" : current.kind}/${current.id}`;
-  const AlbumTitle = onBack ? "h1" : "h2";
+  const [releaseDisclosures, setReleaseDisclosures] = useState(() => new Map<string, ReleaseDisclosure>());
+  const updateReleases = useCallback((update: (previous: ReleaseDisclosure) => ReleaseDisclosure) => {
+    setReleaseDisclosures(previous => new Map(previous).set(path, update(previous.get(path) ?? collapsedReleases)));
+  }, [path]);
+  const fullPage = !!returnTo;
+  const AlbumTitle = fullPage ? "h1" : "h2";
+  const parent = trail.at(-2);
+  const backLabel = parent ? parent.title || (parent.kind === "artist" ? "Artist" : "Album") : returnTo?.label;
 
   useEffect(() => {
-    if (onBack) navigation.current?.focus({ preventScroll: true });
-  }, [path, onBack]);
+    if (fullPage) navigation.current?.focus({ preventScroll: true });
+  }, [path, fullPage]);
   const profile = cache.get(path) ?? (result?.path === path ? result.profile : null);
   const message = failure?.path === path ? failure.message : "";
   const albumQueue = profile?.kind === "album"
@@ -443,7 +491,7 @@ export function MusicProfile({ root, cache, resetScroll, onBack }: {
   }, [path, retry, cache]);
 
   const open = (next: Target) => {
-    if (!onBack && next.kind === "artist") {
+    if (!fullPage && next.kind === "artist") {
       store.openArtistPage(next.id, next.title);
       return;
     }
@@ -459,23 +507,24 @@ export function MusicProfile({ root, cache, resetScroll, onBack }: {
   };
 
   return <section className="music-profile" aria-label="Music profile">
-    {(onBack || trail.length > 1) && <div className="music-profile-navigation">
-      <RoomAction ref={navigation} icon="back" onClick={() => {
-        if (trail.length === 1) {
-          onBack?.();
+    {backLabel && <button ref={navigation} type="button" className="music-profile-back"
+      aria-label={`Back to ${backLabel}`} title={backLabel} onClick={() => {
+        if (!parent) {
+          returnTo?.open();
           return;
         }
         setFailure(null);
         resetScroll();
         setTrail(previous => previous.slice(0, -1));
-      }}>{trail.length > 1 ? "Back" : "Back to previous view"}</RoomAction>
-    </div>}
+      }}>
+      <RoomIcon name="back" /><span>{backLabel}</span>
+    </button>}
     {!message && profile?.unavailable && <div className="connections-panel">
       <p role="status">MusicBrainz is temporarily unavailable. Your library matches are still here.</p>
       <RoomAction onClick={reload}>Retry MusicBrainz</RoomAction>
     </div>}
     {message ? <div className="connections-panel">
-      {onBack && <h1>{current.title || (current.kind === "artist" ? "Artist" : "Album information")}</h1>}
+      {fullPage && <h1>{current.title || (current.kind === "artist" ? "Artist" : "Album information")}</h1>}
       <p role="alert">{message}</p>
       <RoomAction onClick={reload}>Try again</RoomAction></div>
       : !profile ? current.kind === "artist" ? <ArtistProfileLoading title={current.title} /> : <>
@@ -491,7 +540,8 @@ export function MusicProfile({ root, cache, resetScroll, onBack }: {
           <ProfileTrackPlaceholders />
         </section>
       </>
-      : profile.kind === "artist" ? <ArtistOverview key={path} profile={profile} open={open} />
+      : profile.kind === "artist" ? <ArtistOverview key={path} profile={profile} open={open}
+        releaseDisclosure={releaseDisclosures.get(path) ?? collapsedReleases} updateReleases={updateReleases} />
       : <>
         <header className="music-profile-head music-profile-album-head">
           <div className="music-profile-album-details">

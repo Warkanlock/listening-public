@@ -113,6 +113,46 @@ class MusicProfilesTests(unittest.TestCase):
         self.assertTrue(result["recordings_unavailable"])
         self.assertFalse(result["releases_unavailable"])
 
+    def test_artist_preview_can_include_a_single_without_advancing_discography(self):
+        album = {"id": ALBUM, "title": "Album", "primary-type": "Album", "artist-credit": CREDIT}
+        single = {"id": OTHER, "title": "Single", "primary-type": "Single", "artist-credit": CREDIT}
+        self.connections.metadata.cached.side_effect = lambda _, __, load: load()
+        self.connections.metadata.musicbrainz.side_effect = [
+            {"release-groups": [album], "release-group-count": 2},
+            {"release-groups": [single], "release-group-count": 1},
+            {"recordings": []},
+        ]
+        result = self.profiles.artist_catalog(ARTIST, [], lambda _: "")
+        self.assertEqual([release["id"] for release in result["releases"]], [ALBUM])
+        self.assertEqual([release["id"] for release in result["preview_releases"]], [OTHER])
+        self.assertEqual(self.connections.metadata.musicbrainz.call_args_list[1].args[1]["type"], "single|ep")
+        self.assertEqual(result["next_release_offset"], 1)
+
+    def test_artist_release_page_advances_by_raw_rows_when_one_has_no_artist_credit(self):
+        self.connections.metadata.cached.side_effect = lambda _, __, load: load()
+        self.connections.metadata.musicbrainz.return_value = {
+            "release-groups": [
+                {"id": ALBUM, "title": "Fixture Album", "artist-credit": CREDIT},
+                {"id": OTHER, "title": "Unrelated Album"},
+            ],
+            "release-group-count": 105,
+        }
+        page = self.profiles.artist_release_page(ARTIST, 100)
+        self.connections.metadata.musicbrainz.assert_called_once_with("release-group", {
+            "fmt": "json", "artist": ARTIST, "inc": "artist-credits", "limit": 100, "offset": 100,
+        })
+        self.assertEqual([release["id"] for release in page["releases"]], [ALBUM])
+        self.assertEqual(page["next_release_offset"], 102)
+
+    def test_artist_release_page_ends_at_provider_count(self):
+        self.connections.metadata.cached.return_value = {
+            "release-groups": [{"id": ALBUM, "title": "Fixture Album", "artist-credit": CREDIT}],
+            "release-group-count": 101,
+        }
+        page = self.profiles.artist_release_page(ARTIST, 100)
+        self.assertEqual([release["id"] for release in page["releases"]], [ALBUM])
+        self.assertIsNone(page["next_release_offset"])
+
     def test_artist_catalog_enables_copy_requests_without_marking_a_distinct_recording_ready(self):
         recordings = [
             {"id": FIRST, "title": "One", "length": 120000, "artist-credit": CREDIT},
