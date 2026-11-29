@@ -48,4 +48,4 @@ For Docker, stop the `listening-room` service with your existing Compose files. 
 
 ## Browse and import Bandcamp purchases
 
-Find music on [Bandcamp](https://bandcamp.com/discover). The public catalog view in Listening can open Bandcamp in a separate tab with **Browse Bandcamp** or **Search on Bandcamp**. To add a purchase, download the audio from Bandcamp, extract it into the music folder on your host, and use the folder import above. [Find your Bandcamp download](https://get.bandcamp.help/en/articles/15263100-where-do-i-download-my-purchase)
+Find music on [Bandcamp](https://bandcamp.com/discover). The public catalog view in Listening can open Bandcamp in a separate tab with **Browse Bandcamp** or **Search on Bandcamp**. To add a purchase, download it from Bandcamp in FLAC, MP3 320, AAC, or ALAC. As the room owner, open **Extensions → Bandcamp**, drop the album ZIP or choose its extracted folder, and select **Import to Owned music**. Listening verifies and adds the tracks while the room is running. [Find your Bandcamp download](https://get.bandcamp.help/en/articles/15263100-where-do-i-download-my-purchase)

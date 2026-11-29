@@ -78,7 +78,7 @@ class OfflineReplicaTests(ServerFixture, unittest.TestCase):
                 status, _, data = send()
                 self.assertEqual(status, 200, data)
             server.init(self.config_path)
-            server.publish_phone_imports()
+            server.publish_audio_imports()
         self.assertEqual(server.MEDIA.store().count(), 1)
         result = page()
         self.assertEqual(result["collection"], upload["X-Listening-Collection"])

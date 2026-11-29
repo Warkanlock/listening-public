@@ -117,7 +117,7 @@ def add_phone_records(records, by_key, store):
     """Include personal imports on every rebuild, even in a room without lists."""
     if store is None:
         return
-    for key, facts in store.phone_originals():
+    for key, facts in store.imported_originals("phone"):
         if key in by_key:
             records[by_key[key] - 1]["active"] = True
             continue

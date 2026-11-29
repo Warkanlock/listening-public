@@ -222,7 +222,7 @@ class WatchdogDecisionTests(unittest.TestCase):
 
     def test_idle_lease_blocks_source_refresh(self):
         with mock.patch.object(server, "update_draining", return_value=True), \
-                mock.patch.object(server, "publish_phone_imports") as imports, \
+                mock.patch.object(server, "publish_audio_imports") as imports, \
                 mock.patch.object(server, "refresh_library") as refresh:
             server._watchdog_pass()
         imports.assert_not_called()

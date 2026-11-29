@@ -3430,6 +3430,15 @@ a.room-action.connections-source, .connections-state button, .song-fallback-link
   --picker-hover: var(--hover); --picker-check: var(--accent-ink);
   display: grid; gap: var(--space-8); min-width: 0;
 }
+.bandcamp-import .settings-card-heading a { display: inline-flex; gap: var(--space-3); }
+.bandcamp-import .import-drop-zone { min-height: 62px; padding: var(--space-5); gap: var(--space-5); }
+.bandcamp-import .import-drop-zone input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.bandcamp-import .import-drop-icon { width: 32px; height: 32px; }
+.bandcamp-import .import-drop-copy { flex: 1 1 9rem; }
+.bandcamp-import .import-drop-copy strong { font-size: var(--font-md); }
+.bandcamp-import .import-browse { padding: var(--space-3) var(--space-5); }
+.bandcamp-selection { color: var(--muted); overflow-wrap: anywhere; }
+.bandcamp-import [role="alert"] { color: var(--danger); }
 .extensions-stack .room-select [data-slot="select-trigger"] { border-color: var(--input-line); }
 .settings-panel .extensions-stack { margin-block-end: var(--space-8); }
 .extensions-stack .settings-card, .extensions-dialog .settings-card { overflow-wrap: anywhere; }

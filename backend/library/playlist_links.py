@@ -101,8 +101,8 @@ def project(db, records, playlists, list_names, source_info):
     """Rebuild the logical lists in the same write transaction as the catalog."""
     old = _sources(db)
     db.execute("DELETE FROM playlist_sources")
-    for key, entries in playlists.items():
-        name, provider, mirrored = source_info[key]
+    for key, (name, provider, mirrored) in source_info.items():
+        entries = playlists[key]
         # A restored mirror carries its last authoritative identity until
         # its adapter reconnects. An arbitrary filename is never authority.
         if not provider and old.get(key, {}).get("mirrored"):

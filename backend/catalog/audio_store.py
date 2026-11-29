@@ -262,7 +262,8 @@ class MediaStore:
             return {identity: (blob_ref(key), json.loads(probe))
                     for identity, key, probe in connection.execute(
                         "SELECT o.identity,a.hash,a.probe FROM audio_owners o "
-                        "JOIN audio a ON a.hash=o.hash WHERE o.kind='catalog'")}
+                        "JOIN audio a ON a.hash=o.hash WHERE o.kind IN ('owned','catalog') "
+                        "ORDER BY o.kind DESC")}
         return self._run(work)
 
     def original_formats(self, keys):
@@ -272,14 +273,14 @@ class MediaStore:
         return self._run(lambda db: {key: (size, suffix) for key, size, suffix in db.execute(
             f"SELECT hash,size,suffix FROM audio WHERE hash IN ({placeholders})", keys)})
 
-    def phone_keys(self):
+    def original_keys(self, kind):
         return self._run(lambda db: {row[0] for row in db.execute(
-            "SELECT identity FROM audio_owners WHERE kind='phone'")})
+            "SELECT identity FROM audio_owners WHERE kind=?", (kind,))})
 
-    def phone_originals(self):
+    def imported_originals(self, kind):
         return self._run(lambda db: [(identity, json.loads(facts)) for identity, facts in db.execute(
             "SELECT o.identity,a.probe FROM audio_owners o JOIN audio a ON a.hash=o.hash "
-            "WHERE o.kind='phone' ORDER BY o.identity")])
+            "WHERE o.kind=? ORDER BY o.identity", (kind,))])
 
     def has(self, key):
         def work(connection):

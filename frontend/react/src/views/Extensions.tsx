@@ -4,6 +4,7 @@ import { ApiError, isHost, postJson, type ExtensionHealth, type ExtensionSources
 import { useStore } from "../store";
 import { RoomDialogContent } from "../components/WindowContent";
 import { RoomIcon, RoomIconButton } from "../components/RoomIcon";
+import { BandcampImport } from "./BandcampImport";
 import { ExtensionsPanel, PluginResources } from "./settings/ExtensionsPanel";
 import { ExtensionIconAction, ExtensionInventory, ExtensionInventoryRow, retryTime } from "./settings/ExtensionInventory";
 
@@ -101,6 +102,7 @@ function ExtensionsContent() {
   </div> : <p role="status">Loading room access…</p>;
   return <div className="extensions-stack">
     <ExtensionHealthCheck />
+    {isHost(store.settings) && <BandcampImport />}
     {isHost(store.settings) ? <ExtensionsPanel /> : <section className="settings-card">
     <header className="settings-card-heading">
       <h2>Song downloads</h2>

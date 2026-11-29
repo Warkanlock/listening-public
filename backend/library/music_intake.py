@@ -3,6 +3,7 @@
 import csv
 from collections import Counter
 from dataclasses import dataclass
+import math
 import os
 from pathlib import Path
 import shutil
@@ -15,6 +16,13 @@ from system.formats import AUDIO_FORMATS
 from system.private_files import private_write
 
 
+OWNED_PLAYLIST_KEY = "listening-owned-music"
+
+
+def owned_list_path(config):
+    return Path(config).parent / "imports" / f"{OWNED_PLAYLIST_KEY}.xspf"
+
+
 def audio_paths(folder):
     for directory, folders, files in os.walk(folder):
         folders[:] = sorted(name for name in folders if not name.startswith("."))
@@ -22,6 +30,22 @@ def audio_paths(folder):
             path = Path(directory) / name
             if path.suffix.lower() in AUDIO_FORMATS and not path.is_symlink():
                 yield path
+
+
+def verified_tags(path, *, require_stream_bitrate=False):
+    facts = probe(path, local_audio_only=True)
+    if not facts or not math.isfinite(facts["duration"]) or facts["duration"] <= 0:
+        return None, "Unreadable audio"
+    if not facts.get("artist", "").strip() or title_is_generic(facts.get("title", "")):
+        return None, "Missing title or artist tags"
+    if require_stream_bitrate and facts.get("codec") in {"mp3", "aac"}:
+        # Artwork and other container bytes cannot satisfy the audio quality floor.
+        facts["bitrate"] = facts["stream_bitrate"]
+    verdict = judge(facts["title"], facts["duration"], facts)
+    if not verdict.ok:
+        return None, "Audio below the quality requirement"
+    return {**facts, "title": facts["title"].strip(), "artist": facts["artist"].strip(),
+            "album": facts.get("album", "").strip()}, ""
 
 
 @dataclass
@@ -43,16 +67,9 @@ def scan_folder(folder):
     for path in audio_paths(folder):
         if not path.is_file():
             continue
-        facts = probe(path, local_audio_only=True)
-        if not facts:
-            skipped["Unreadable audio"] += 1
-            continue
-        if not facts.get("artist") or title_is_generic(facts.get("title", "")):
-            skipped["Missing title or artist tags"] += 1
-            continue
-        verdict = judge(facts["title"], facts["duration"], facts)
-        if not verdict.ok:
-            skipped["Audio below the quality requirement"] += 1
+        facts, reason = verified_tags(path)
+        if reason:
+            skipped[reason] += 1
             continue
         track = {**facts, "duration_ms": round(facts["duration"] * 1000)}
         identity = track_key(track)

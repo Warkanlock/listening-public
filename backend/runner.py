@@ -25,6 +25,7 @@ from catalog.catalog import bulk_attempted_indices
 from catalog.catalog_store import CatalogStore
 from catalog.collection_projection import ListProjection, documents, workspace_paths
 from catalog.genres import GenreStore, categorize, missing_genre_records
+from catalog import owned_music
 from catalog.offline_replica import add_phone_records
 from catalog.lengths import LengthStore
 from catalog.media_reconciliation import (BlobIndex,
@@ -263,7 +264,10 @@ def prepare():
     for record in records:
         if record["index"] in imported:
             record["manual_copy"] = True
-    add_phone_records(records, by_key, media_store())
+    originals = media_store()
+    add_phone_records(records, by_key, originals)
+    owned_key = owned_music.playlist_key(playlists, resolve_config_path(), SOURCES)
+    owned_music.add_to_catalog(records, by_key, playlists, list_names, originals, playlist=owned_key, database=REQUESTS_DB)
     # Merge the durable genre store into the catalog build (plan 029):
     # the store in the state database is the source of truth, so the
     # rebuilt catalog projects it faithfully and a rebuild can never

@@ -118,7 +118,7 @@ def _update_room(args, config, *, interactive, origin, root):
             room = Path(data.get("folder") or default_root()).expanduser().resolve()
             if room.is_relative_to(folder) or folder.is_relative_to(room):
                 raise ValueError("Choose a music source separate from the room's writable storage.")
-            source = config.parent / "imports" / "listening-owned-music.xspf"
+            source = music_intake.owned_list_path(config)
             music_intake.save_folder_index(source, scan)
             data["source_files"] = list(dict.fromkeys([*data.get("source_files", []), str(source)]))
             data["music_inbox"] = str(folder)

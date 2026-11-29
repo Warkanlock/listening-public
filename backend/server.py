@@ -7,6 +7,7 @@ import argparse
 import base64
 import binascii
 import csv
+import errno
 import gzip
 import hmac
 import ipaddress
@@ -36,7 +37,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from catalog import audio_resolution, compact_audio, hiking, offline_replica
+from catalog import audio_resolution, compact_audio, hiking, offline_replica, owned_music
 from catalog.audio_store import MediaStore, blob_key, is_blob_ref
 from catalog.catalog import Catalog, CatalogPaths, spotify_share_url
 from catalog.media_access import MediaAccess
@@ -541,6 +542,7 @@ _START_LOCK = threading.Lock()
 UPDATE_DRAIN_UNTIL = 0.0
 RADIO_PLAYERS = Presence(time.monotonic, 55, 128)
 ACTIVE_AUDIO_TRANSFERS = 0
+PURCHASE_IMPORT_LOCK = threading.Lock()
 
 
 def update_drain(action, *, lease_seconds=180):
@@ -555,7 +557,8 @@ def update_drain(action, *, lease_seconds=180):
         else:
             busy = (update_draining() or playback.snapshot()["session_playing"]
                     or member_profiles.playback_active() or bool(RADIO_PLAYERS.active())
-                    or ACTIVE_AUDIO_TRANSFERS or any(worker_running(kind) for kind in WORKER_KINDS))
+                    or ACTIVE_AUDIO_TRANSFERS or PURCHASE_IMPORT_LOCK.locked()
+                    or any(worker_running(kind) for kind in WORKER_KINDS))
             if busy:
                 return {"idle": False}
             UPDATE_DRAIN_UNTIL = time.monotonic() + lease_seconds
@@ -746,7 +749,7 @@ def _watchdog_pass():
     with ROOT_LOCK:
         if update_draining():
             return
-        publish_phone_imports()
+        publish_audio_imports()
         catalog.refresh()
         advance_library_migration()
         MEDIA.release_playback_buffer(idle_only=True)
@@ -832,35 +835,38 @@ def _watchdog_run_once():
         _WATCHDOG_LOG_STATE["suppressed"] = 0
 
 
-PHONE_IMPORTS = threading.Event()
+AUDIO_IMPORTS = threading.Event()
 MAINTENANCE_WAKE = threading.Event()
 
 
-def publish_phone_imports():
+def publish_audio_imports():
     """Publish a batch of committed originals. A restart checks unindexed owners again."""
-    if not PHONE_IMPORTS.is_set():
+    if not AUDIO_IMPORTS.is_set():
         return
     try:
         with ROOT_LOCK:
-            PHONE_IMPORTS.clear()
+            AUDIO_IMPORTS.clear()
             store, current = MEDIA.store(), catalog
             if store is None:
                 return
             environment = runner_environment()
         with REFRESH_LOCK, _START_LOCK:
             if any_library_worker_running():
-                PHONE_IMPORTS.set()
+                AUDIO_IMPORTS.set()
                 return
-            keys = store.phone_keys()
-            if not keys:
+            phone = store.original_keys("phone")
+            owned = store.original_keys(owned_music.OWNER)
+            if not phone and not owned:
                 return
-            published = {r["key"] for r in current.records if r.get("active", True)
+            published = {r["index"]: r["key"] for r in current.records if r.get("active", True)
                          and current.coverage.get(r["index"], {}).get("status") == "verified"}
-            if current is catalog and keys - published:
+            owned_key = owned_music.playlist_key(current.playlists, CONFIG_PATH, current.paths.lists)
+            published_owned = {published[index] for index in current.playlists.get(owned_key, ()) if index in published}
+            if current is catalog and (phone.difference(published.values()) or owned - published_owned):
                 rebuild_library(environment)
                 current.reload()
     except Exception:
-        PHONE_IMPORTS.set()
+        AUDIO_IMPORTS.set()
         raise
 
 
@@ -887,7 +893,7 @@ def apply_root(root):
     global ROOT, LIBRARY, PLAYLIST_OUTPUT, catalog, MEDIA
     member_profiles.select_room(root, member_collection_identity(root))
     ROOT = root
-    PHONE_IMPORTS.set()
+    AUDIO_IMPORTS.set()
     CONFIG.root = root
     MEDIA = MediaAccess(CONFIG.media_database, CONFIG.buffer_dir, STATE / "export-status.json", _MediaSources())
     LIBRARY = Path(SETTINGS.get("music_folder") or root / "audio").expanduser().resolve()
@@ -1273,6 +1279,8 @@ def playlist_source(key, kinds=None, owned=None):
     local from that moment on. Callers naming many playlists pass
     the kinds and owned sets they already computed, so watched
     folders are walked once per request, not once per playlist."""
+    if key == owned_music.OWNED_PLAYLIST_KEY:
+        return "owned"
     if key.startswith("linked-") and playlist_links.is_group(DB, key):
         return "linked"
     if owned is None:
@@ -1483,7 +1491,7 @@ EXTENSION_HEALTH_LOCK = threading.Lock()
 EXTENSION_SELECTION_LOCK = threading.Lock()
 MEMBER_POST = {"/api/radio/presence", "/api/session", "/api/favorites", "/api/device", "/api/discovery/search", "/api/jams",
                EXTENSION_HEALTH} | PERSONAL_ROUTES
-OWNER_POST = {"/api/settings", "/api/sources", "/api/import-csv", "/api/import-list", "/api/import-bundle",
+OWNER_POST = {"/api/music/import-purchase", "/api/settings", "/api/sources", "/api/import-csv", "/api/import-list", "/api/import-bundle",
               "/api/process", "/api/jobs", "/api/open-source", "/api/moods", "/api/genre", "/api/devices/revoke",
               "/api/devices/offline", "/api/devices/playlist-access", "/api/devices/invites", "/api/pairing/rotate",
               "/api/playlists/merge", "/api/playlist-links", "/api/export", "/api/spotify/playlists",
@@ -3311,6 +3319,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.error_json("Invalid origin", HTTPStatus.FORBIDDEN)
         if self.path in OWNER_POST and not self._is_owner():
             return self.error_json("Change host settings on the server computer", HTTPStatus.FORBIDDEN)
+        if self.path == "/api/music/import-purchase":
+            return self.receive_purchase()
         if self.path == "/api/replica/original":
             if self.replica_allowed():
                 self.receive_original()
@@ -4207,8 +4217,9 @@ class Handler(BaseHTTPRequestHandler):
         seen = set()
         skipped = 0
         base = 0
+        owned_key = owned_music.playlist_key(catalog.playlists, CONFIG_PATH, folder)
         for key in ordered:
-            if key.startswith("linked-") and playlist_links.is_group(DB, key):
+            if key == owned_key or (key.startswith("linked-") and playlist_links.is_group(DB, key)):
                 source_rows = []
                 for index in catalog.playlists[key]:
                     record = catalog.record_at(index) if index else None
@@ -4264,6 +4275,37 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("Invalid request size")
         return size
 
+    def receive_purchase(self):
+        if not PURCHASE_IMPORT_LOCK.acquire(blocking=False):
+            return self.error_json("An album import is already running. Try again shortly.", HTTPStatus.CONFLICT)
+        try:
+            size = self._body_size(owned_music.MAX_BODY)
+            with ROOT_LOCK:
+                if update_draining():
+                    return self.error_json("Wait for the room update to finish, then retry.",
+                                           HTTPStatus.SERVICE_UNAVAILABLE)
+                store = MediaStore(CONFIG.media_database)
+            return self.json_response(owned_music.import_purchase(
+                self.rfile, size, self.headers.get("Content-Type", ""), store))
+        except owned_music.InsufficientStorage as error:
+            return self.error_json(str(error), HTTPStatus.INSUFFICIENT_STORAGE)
+        except ValueError as error:
+            return self.error_json(str(error))
+        except OSError as error:
+            if error.errno == errno.ENOSPC:
+                return self.error_json("The room ran out of space during the import.",
+                                       HTTPStatus.INSUFFICIENT_STORAGE)
+            return self.error_json("The file transfer was interrupted. Try again.")
+        except sqlite3.Error as error:
+            if getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL:
+                return self.error_json("The room ran out of space during the import.",
+                                       HTTPStatus.INSUFFICIENT_STORAGE)
+            return self.error_json("The room could not save the audio. Try again.", HTTPStatus.SERVICE_UNAVAILABLE)
+        finally:
+            AUDIO_IMPORTS.set()
+            MAINTENANCE_WAKE.set()
+            PURCHASE_IMPORT_LOCK.release()
+
     def receive_original(self):
         key = self.headers.get("X-Audio-Sha256", "")
         suffix = self.headers.get("X-Audio-Suffix", "")
@@ -4300,7 +4342,7 @@ class Handler(BaseHTTPRequestHandler):
                 # Write only to the collection captured above. Encoding and probe I/O
                 # do not occupy the lock needed to open a playback stream.
                 offline_replica.accept_original(Path(temp.name), key, title, duration, store)
-                PHONE_IMPORTS.set()
+                AUDIO_IMPORTS.set()
                 MAINTENANCE_WAKE.set()
             return self.json_response({"hash": key, "collection": collection})
         except (ValueError, OSError, RuntimeError, sqlite3.Error, subprocess.TimeoutExpired) as error:
@@ -4539,7 +4581,7 @@ def init(config_path=None):
     # Plan 062: the one-time library migration is owed or it is
     # not; init settles which (queueing the job, or stamping the
     # completion marker on a room with nothing to move).
-    PHONE_IMPORTS.set()
+    AUDIO_IMPORTS.set()
     advance_library_migration()
 
 

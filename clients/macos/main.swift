@@ -4,7 +4,7 @@ import WebKit
 
 /// The web app exchanges the incoming pairing token for an HttpOnly cookie.
 /// Remember the origin for later launches. WebKit owns the cookie jar.
-final class RoomApp: NSObject, NSApplicationDelegate, WKNavigationDelegate {
+final class RoomApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate {
     private var window: NSWindow!
     private var web: WKWebView!
     private let address = NSTextField(string: "")
@@ -68,6 +68,7 @@ final class RoomApp: NSObject, NSApplicationDelegate, WKNavigationDelegate {
                           problem: String = "", retry: RoomAddress? = nil) {
         web?.stopLoading()
         web?.navigationDelegate = nil
+        web?.uiDelegate = nil
         web = nil
         room = nil
         pairingServer = server
@@ -154,10 +155,31 @@ final class RoomApp: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         config.mediaTypesRequiringUserActionForPlayback = []
         web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = self
+        web.uiDelegate = self
         window.contentView = web
         web.load(URLRequest(url: location.invitation, timeoutInterval: 12))
         address.stringValue = ""
         invitation.stringValue = ""
+    }
+
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
+        guard webView === web, frame.isMainFrame, room?.contains(frame.request.url) == true else {
+            completionHandler(nil)
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = !parameters.allowsDirectories
+        panel.canChooseDirectories = parameters.allowsDirectories
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.beginSheetModal(for: window) { [weak self, weak webView] response in
+            guard response == .OK, let webView, webView === self?.web,
+                  self?.room?.contains(webView.url) == true else {
+                completionHandler(nil)
+                return
+            }
+            completionHandler(panel.urls)
+        }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
