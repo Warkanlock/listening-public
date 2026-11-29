@@ -436,7 +436,7 @@ class MusicBrainzTests(MetadataTestCase):
         self.assertTrue(url.startswith("https://musicbrainz.org/ws/2/recording?"))
         self.assertIn("query=x", url)
         self.assertEqual(headers["User-Agent"],
-                         "ListeningRoom/1.2 (personal local music manager)")
+                         "ListeningRoom/1.2 (https://github.com/Warkanlock/listening-public)")
         self.assertEqual(headers["Accept"], "application/json")
 
     def test_calls_are_paced_a_second_apart(self):

@@ -12,7 +12,7 @@ export type TrackCredit = { title: string; artist: string; album: string };
 export type ConnectionGraph = (
   | { state: "ready"; root: ConnectionNode; edges: ConnectionEdge[] }
   | { state: "unmatched"; title: string; artist: string; credit: ConnectionNode | null; retry: boolean }) & { library?: TrackCredit };
-export type SongInfoMode = "details" | "song" | "album" | "artist-profile" | "album-tracks";
+export type SongInfoMode = "details" | "song" | "album" | "album-tracks";
 export type ConnectionTarget = Pick<ConnectionNode, "kind" | "id"> | { kind: "song" | "album"; id: number };
 
 function object(value: unknown): value is Record<string, unknown> {

@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { LoadingStatus, SkeletonLines } from "./StateCard";
 import { RoomIcon, RoomIconButton } from "./RoomIcon";
 import { api } from "../api";
+import { useStore } from "../store";
 import { parseConnectionGraph, type ConnectionEdge, type ConnectionGraph, type ConnectionNode, type ConnectionTarget, type TrackCredit } from "../artistConnections";
 
 type Frame = { target: ConnectionTarget; title: string; via?: ConnectionEdge };
@@ -101,6 +102,7 @@ export function ArtistConnections({ target, title, track, artistId, cache, showD
   target: ConnectionTarget; title: string; track: TrackCredit; artistId?: string;
   cache: Map<string, ConnectionGraph>; showDetails: () => void;
 }) {
+  const store = useStore();
   const [history, setHistory] = useState<Frame[]>([]);
   const [request, setRequest] = useState<RequestState | null>(null);
   const [retry, setRetry] = useState(0);
@@ -200,6 +202,8 @@ export function ArtistConnections({ target, title, track, artistId, cache, showD
             {subject ? <p>{subject.detail}</p> : null}
             {(edge?.note ?? frame.via?.note) ? <p>{edge?.note ?? frame.via?.note}</p> : null}
             {!graph.edges.length && history.length > 0 && <p>From {history.at(-2)?.title ?? originTitle.current}</p>}
+            {subject?.kind === "artist" && <button type="button" className="room-action quiet-button"
+              onClick={() => store.openArtistPage(subject.id, subject.title)}>Open artist page</button>}
             {subject ? <a className="room-action quiet-button connections-source" href={sourceLink(subject)} target="_blank" rel="noreferrer">MusicBrainz <RoomIcon name="northeast" /></a> : null}
           </aside>
         </div>
@@ -208,6 +212,8 @@ export function ArtistConnections({ target, title, track, artistId, cache, showD
           {showLibrary && <LibraryMap track={library} showDetails={showDetails} />}
           {showInspector && <div className="connections-panel connections-state" aria-live="polite">
             {frame.via && <p>{[frame.via.label, frame.via.note].filter(Boolean).join(" · ")}</p>}
+            {root?.kind === "artist" && <button type="button" className="room-action quiet-button"
+              onClick={() => store.openArtistPage(root.id, root.title)}>Open artist page</button>}
             {root && <a className="room-action quiet-button connections-source" href={sourceLink(root)} target="_blank" rel="noreferrer">MusicBrainz <RoomIcon name="northeast" /></a>}
             {response?.status === "error" && <p role="alert">These credits couldn’t load.</p>}
             {retryable && <button type="button" className="quiet-button" onClick={retryLookup}>Retry artist lookup</button>}

@@ -3185,7 +3185,7 @@ a.room-action.connections-source, .connections-state button, .song-fallback-link
   border-bottom: 1px solid var(--line);
   padding-block-end: var(--space-12);
 }
-.music-profile-head h2, .music-profile-section h3 { margin: 0; overflow-wrap: anywhere; }
+.music-profile-head :is(h1, h2), .music-profile-section h3 { margin: 0; overflow-wrap: anywhere; }
 .music-profile-head p { margin: var(--space-4) 0 0; color: var(--quiet); }
 .music-profile-album-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-5); }
 .music-profile-album-details { min-width: 0; min-block-size: 4.75rem; }
@@ -3251,8 +3251,10 @@ a.room-action.connections-source, .connections-state button, .song-fallback-link
 }
 
 /* Artist overview shares the room's panels, type, and playback actions. */
-.song-dialog-head[data-compact] .song-dialog-title { font-size: var(--font-3xl); }
-.song-dialog-head[data-compact] .art-medium-button { width: 40px; height: 40px; }
+.artist-page .music-profile { gap: var(--space-8); }
+.music-profile-navigation { justify-self: start; }
+.artist-catalog-status { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-5); }
+.artist-catalog-status p { margin: 0; color: var(--muted); }
 .artist-overview { display: grid; gap: var(--space-11); min-width: 0; }
 .artist-overview-hero {
   display: grid;
@@ -3265,7 +3267,7 @@ a.room-action.connections-source, .connections-state button, .song-fallback-link
   background: linear-gradient(118deg, var(--accent-tint), var(--panel-tint) 78%);
 }
 .artist-identity { min-width: 0; }
-.artist-identity h2 {
+.artist-identity h1 {
   margin: 0;
   color: var(--text);
   font-size: var(--font-page);
@@ -3325,7 +3327,7 @@ a.room-action.connections-source, .connections-state button, .song-fallback-link
   flex-wrap: wrap;
   gap: var(--space-4);
 }
-.artist-section-head h3 { margin: 0; font-size: var(--font-3xl); }
+.artist-section-head h2 { margin: 0; font-size: var(--font-3xl); }
 .artist-section-head p { font-size: var(--font-md); }
 .artist-overview > .artist-overview-section {
   border-block-start: 1px solid var(--line);

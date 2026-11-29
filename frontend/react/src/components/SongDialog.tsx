@@ -52,7 +52,6 @@ export function SongDialog() {
   const [shareUrl, setShareUrl] = useState<string | null>(null);
   const sequence = useRef(0);
   const detailsTab = useRef<HTMLButtonElement>(null);
-  const artistTab = useRef<HTMLButtonElement>(null);
   const albumTracksTab = useRef<HTMLButtonElement>(null);
   const dialogContent = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -66,7 +65,7 @@ export function SongDialog() {
   const known = (currentTrack?.id === id ? currentTrack : undefined) ??
     (typeof id === "number" ? store.tracks.find(track => track.id === id)
       : store.songInfoTrack ?? store.discover?.tracks.find(track => track.musicbrainz_id === id));
-  const profiling = mode === "artist-profile" || mode === "album-tracks";
+  const profiling = mode === "album-tracks";
   const needMetadata = !(typeof id === "string" && canOpenMusicProfile(id)) && !profiling && (mode === "details" || !known || (typeof id === "number" && !known.album));
 
   useEffect(() => {
@@ -112,6 +111,8 @@ export function SongDialog() {
   const title = data?.title || known?.title || (profiling ? "Music profile" : "Loading song");
   const album = data?.album || known?.album;
   const artistName = data?.artist || known?.artist;
+  const publicArtistId = known && "artist_id" in known ? known.artist_id : undefined;
+  const profileArtistId = canOpenMusicProfile(id) ? id : publicArtistId;
   const artist = artistName || (profiling ? "" : "Please wait");
   const subject: ArtworkSubject = {
     title,
@@ -180,7 +181,7 @@ export function SongDialog() {
   const hasMusicProfile = canOpenMusicProfile(id);
   const canExplore = hasMusicProfile || /^[0-9a-f-]{36}$/.test(String(id));
   const tabRefs: Partial<Record<SongInfoMode, RefObject<HTMLButtonElement | null>>> = {
-    details: detailsTab, "artist-profile": artistTab, "album-tracks": albumTracksTab,
+    details: detailsTab, "album-tracks": albumTracksTab,
   };
   const views: { value: SongInfoMode; label: string; icon: RoomIconName }[] = [
     ...(!numeric && hasMusicProfile ? [] : [
@@ -188,7 +189,6 @@ export function SongDialog() {
       { value: "song" as const, label: "Credits", icon: "discover" as const },
     ]),
   ];
-  if (hasMusicProfile) views.push({ value: "artist-profile", label: "Artist", icon: "music" });
   if (hasMusicProfile && (album || mode === "album-tracks" || !numeric)) {
     views.push({ value: "album-tracks", label: "Track list", icon: "album" });
   }
@@ -201,14 +201,14 @@ export function SongDialog() {
     store.openSongInfo(id, selected.value);
   };
   const content = profiling ? <MusicProfile key={`${mode}:${id}`}
-    root={{ kind: mode === "artist-profile" ? "artist" : "album", id, title: mode === "artist-profile" ? known?.artist : album }}
+    root={{ kind: "album", id, title: album }}
     cache={profileCache} resetScroll={() => dialogContent.current?.scrollTo(0, 0)} />
     : exploring ? (
     <ArtistConnections
       key={`${mode}:${id}`}
       target={typeof id === "number" ? { kind: mode === "album" ? "album" : "song", id } : { kind: "recording", id }}
       track={{ title: data?.title || known?.title || "", artist: data?.artist || known?.artist || "", album: album || "" }}
-      artistId={known && "artist_id" in known ? known.artist_id : undefined}
+      artistId={publicArtistId}
       cache={creditsCache}
       showDetails={() => selectMode("details", true)}
       title={mode === "album" ? album || "Album connections" : title === "Loading song" ? "Recording connections" : title}
@@ -403,7 +403,7 @@ export function SongDialog() {
         <DialogClose className="dialog-close" aria-label="Close song information" title="Close song information">
           <RoomIcon name="close" />
         </DialogClose>
-        <header className="song-dialog-head" data-compact={mode === "artist-profile" || undefined}>
+        <header className="song-dialog-head">
           {(data || known) && (
             <button className="art-medium-button" type="button" aria-label="Expand artwork" title="Expand artwork"
               onClick={(event) => store.openArtwork(subject, event.currentTarget)}>
@@ -412,9 +412,9 @@ export function SongDialog() {
           )}
           <div className="song-dialog-identity">
             <DialogTitle className="song-dialog-title">{title}</DialogTitle>
-            <p className="song-dialog-artist">{artistName && hasMusicProfile && mode !== "artist-profile"
+            <p className="song-dialog-artist">{artistName && profileArtistId
               ? <button type="button" className="music-profile-byline" aria-label={`Open artist ${artistName}`}
-                  onClick={() => selectMode("artist-profile", true)}>{artistName}</button>
+                  onClick={() => store.openArtistPage(profileArtistId, artistName)}>{artistName}</button>
               : artist}</p>
           </div>
           {numeric && (data || known) && (

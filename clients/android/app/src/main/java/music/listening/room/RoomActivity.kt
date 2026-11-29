@@ -31,11 +31,14 @@ class RoomActivity : Activity() {
         DISCOVER("Deep Dive", Mark.EXPLORE), WEEKLY("Weekly Discovery", Mark.ALBUM), MOODS("Moods", Mark.EXPLORE),
         ACTIVITIES("Activities", Mark.PLAYING), CATALOGS("Browse catalogs", Mark.BROWSE),
         DOWNLOADS("Downloads", Mark.DOWNLOAD), RADIO("Radio", Mark.RADIO), PLAYER("Now playing", Mark.PLAYING),
-        SETTINGS("Settings", Mark.SETTINGS), SETTING("Settings", Mark.SETTINGS), INSIGHTS("Playback insights", Mark.INSIGHTS)
+        ARTIST("Artist", Mark.ARTIST), SETTINGS("Settings", Mark.SETTINGS), SETTING("Settings", Mark.SETTINGS), INSIGHTS("Playback insights", Mark.INSIGHTS)
     }
+
+    private data class ArtistPage(val target: String, val playback: (String, JSONObject) -> Unit)
 
     private data class Location(
         val screen: Screen,
+        val artistPage: ArtistPage?,
         val listPosition: Pair<Int, Int>?,
         val scrollOffset: Int?,
         val searchDraft: String?,
@@ -58,6 +61,7 @@ class RoomActivity : Activity() {
     private var generation = 0
     private var room: Room? = null
     private var screen = Screen.LISTEN
+    private var artistPage: ArtistPage? = null
     private val sectionTrail = ArrayDeque<Location>()
     private var collectionPage = CatalogPage()
     private var searchPage = CatalogPage()
@@ -215,6 +219,7 @@ class RoomActivity : Activity() {
         val previous = sectionTrail.removeLastOrNull()
         if (previous != null) {
             screen = previous.screen
+            artistPage = previous.artistPage
             show(previous.listPosition, previous.scrollOffset, previous.searchDraft)
         } else if (screen != Screen.LISTEN && room != null) {
             selectTab(Screen.LISTEN)
@@ -231,15 +236,22 @@ class RoomActivity : Activity() {
         return list.firstVisiblePosition to (list.getChildAt(0)?.top ?: 0)
     }
 
-    private fun openSection(destination: Screen) {
-        sectionTrail.addLast(Location(screen, listPosition(), pageScroll?.scrollY, searchField?.text?.toString()))
+    private fun openSection(destination: Screen, artist: ArtistPage? = null) {
+        sectionTrail.addLast(Location(screen, artistPage, listPosition(), pageScroll?.scrollY, searchField?.text?.toString()))
         screen = destination
+        artistPage = artist
         show()
+    }
+
+    internal fun openArtistProfile(target: String, playback: (String, JSONObject) -> Unit) {
+        if (screen == Screen.ARTIST && artistPage?.target == target) return
+        openSection(Screen.ARTIST, ArtistPage(target, playback))
     }
 
     private fun selectTab(destination: Screen) {
         if (screen == destination && sectionTrail.isEmpty()) return
         sectionTrail.clear()
+        artistPage = null
         screen = destination
         show()
     }
@@ -589,6 +601,9 @@ class RoomActivity : Activity() {
             }, listPosition)
             Screen.SETTING -> settingsPage(target)
             Screen.ACTIVITIES -> activityMixes(target, scrollOffset)
+            Screen.ARTIST -> artistPage?.let { page ->
+                ui.showMusicProfile(this, target, page.target, page.playback, page = content)
+            }
             Screen.CATALOGS -> load({ target.get("/api/discovery/sources") }) { sources ->
                 val browser = CatalogBrowser(this, ui, sources, { query, onCall, done ->
                     load({ target.searchCatalog(query, onCall) }, failed = { done(Result.failure(it)) }, executor = catalogIo, reportErrors = false) {

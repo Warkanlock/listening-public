@@ -40,12 +40,13 @@ function nearbyEdge(x: number, y: number): Edge | null {
   return distances[nearest] <= 28 ? nearest : null;
 }
 
-export function NowPlaying({ track, timeline, transport, close, explore }: {
+export function NowPlaying({ track, timeline, transport, close, openArtist, explore }: {
   track: SessionTrack;
   timeline: ReactNode;
   transport: "Play" | "Pause" | "Join audio" | "Listen here";
   close: () => void;
-  explore: (id: number | string, mode: "song" | "album" | "artist-profile" | "album-tracks") => void;
+  openArtist: () => void;
+  explore: (id: number | string, mode: "song" | "album" | "album-tracks") => void;
 }) {
   const store = useStore();
   const session = store.session;
@@ -136,7 +137,7 @@ export function NowPlaying({ track, timeline, transport, close, explore }: {
     }, rect.width, rect.height));
   }
 
-  const openConnections = (mode: "song" | "album" | "artist-profile" | "album-tracks") => {
+  const openConnections = (mode: "song" | "album" | "album-tracks") => {
     if (!canOpenMusicProfile(track.id)) return;
     explore(track.id, mode);
   };
@@ -154,7 +155,7 @@ export function NowPlaying({ track, timeline, transport, close, explore }: {
         <div className="now-playing-title">
           <h2>{track.title}</h2>
           <p>{canOpenMusicProfile(track.id) ? <button type="button" className="music-profile-byline"
-            aria-label={`Open artist ${track.artist}`} onClick={() => openConnections("artist-profile")}>{track.artist}</button> : track.artist}</p>
+            aria-label={`Open artist ${track.artist}`} onClick={openArtist}>{track.artist}</button> : track.artist}</p>
           {track.album && <small>{canOpenMusicProfile(track.id) ? <button type="button" className="music-profile-byline"
             aria-label={`Open album ${track.album}`} onClick={() => openConnections("album-tracks")}>{track.album}</button> : track.album}</small>}
         </div>

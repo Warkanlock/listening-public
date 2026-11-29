@@ -1,6 +1,7 @@
 """Artist pages and playable album track lists backed by MusicBrainz."""
 
 import re
+from collections import Counter
 from threading import BoundedSemaphore
 from urllib.error import HTTPError
 
@@ -9,12 +10,14 @@ from metadata.artist_connections import (
 )
 
 PROFILE_PATH = re.compile(
-    r"/api/music-profile/(artist|album)/((?:custom-)?[1-9][0-9]{0,9})"
-    r"|/api/music-profile/(artist|release-group|artist-highlights)/([a-f0-9-]{36})"
+    r"/api/music-profile/(artist|artist-page|album)/((?:custom-)?[1-9][0-9]{0,9})"
+    r"|/api/music-profile/(artist|artist-page|release-group|artist-highlights|artist-catalog)/([a-f0-9-]{36})"
 )
 TRACK_LIMIT = 120
 POPULAR_TRACK_LIMIT = 10
 POPULAR_RELEASE_LIMIT = 6
+CATALOG_RECORDING_LIMIT = 25
+CATALOG_RELEASE_LIMIT = 100
 
 
 def recording_reference(record):
@@ -81,16 +84,17 @@ class MusicProfiles:
         self.connections = connections
         self.slots = BoundedSemaphore(2)
         self.highlight_slots = BoundedSemaphore(2)
+        self.catalog_slots = BoundedSemaphore(2)
 
     def lookup(self, kind, identity, seed, records, status, cover=lambda record: "", history=None):
-        album = kind != "artist"
+        album = kind not in {"artist", "artist-page"}
         artist = seed["artist"] if seed else ""
         title = (seed.get("album") or seed["title"]) if seed and album else artist
         try:
             if not self.slots.acquire(blocking=False):
                 raise ConnectionsBusy
             try:
-                public = self.album(identity, seed) if album else self.artist(identity, seed)
+                public = self.album(identity, seed) if album else self.artist(identity, seed, include_releases=kind == "artist")
             finally:
                 self.slots.release()
         except (ConnectionsBusy, OSError, ValueError):
@@ -204,35 +208,127 @@ class MusicProfiles:
         except (OSError, ValueError) as error:
             return {}, error
 
-    def artist(self, identity, seed):
+    def artist(self, identity, seed, *, include_releases):
         if seed:
-            recording, recording_error = self.recording_context(seed)
-            matching = artist_ids(recording)
-            if len(matching) == 1:
-                identity = next(iter(matching))
-            else:
-                artist = self.connections.artist_match(seed["artist"])
-                identity = artist["id"] if artist else ""
-            if not identity and recording_error:
-                raise recording_error
+            identity = self.artist_identity(seed)
         if not identity:
             return {}
-        data = self.connections.payload("artist", identity)
+        data = self.connections.payload("artist" if include_releases else "artist-details", identity)
         graph = self.connections.graph("artist", data)
-        releases = [
-            {"id": item["id"], "title": clean(item.get("title")),
-             "detail": catalog_release_type(item),
-             "year": clean(item.get("first-release-date"), 4),
-             "cover": cover_art(item["id"], "release-group")}
-            for item in items(data.get("release-groups"))
-            if valid_id(item.get("id")) and clean(item.get("title")) and identity in artist_ids(item)
-        ]
         area = data.get("begin-area") or data.get("area")
+        lifespan = data.get("life-span")
+        lifespan = lifespan if isinstance(lifespan, dict) else {}
+        releases = self.catalog_releases(identity, items(data.get("release-groups"))) if include_releases else []
         return {"title": graph["root"]["title"], "identity": identity, "detail": graph["root"]["detail"],
-                "description": clean(data.get("disambiguation")), "area": clean(area.get("name")) if isinstance(area, dict) else "",
-                "releases": sorted(releases, key=lambda item: (item["year"], item["title"]), reverse=True),
+                **({"releases": releases} if include_releases else {}),
+                "description": clean(data.get("disambiguation")),
+                "area": clean(area.get("name")) if isinstance(area, dict) else "",
+                "begin_year": clean(lifespan.get("begin"), 4),
+                "end_year": clean(lifespan.get("end"), 4),
+                "genres": [name for item in items(data.get("genres")) if (name := clean(item.get("name")))][:6],
                 "connections": [{"id": edge["node"]["id"], "title": edge["node"]["title"], "detail": edge["label"]}
                                 for edge in graph["edges"] if edge["node"]["kind"] == "artist"]}
+
+    def artist_identity(self, seed):
+        # A recording reference disambiguates artists with the same name.
+        # Ordinary local files can resolve an unambiguous artist without first finding the exact recording.
+        has_recording = recording_reference(seed) or seed.get("isrc")
+        recording, recording_error = self.recording_context(seed) if has_recording else ({}, None)
+        matching = artist_ids(recording)
+        if len(matching) == 1:
+            return next(iter(matching))
+        try:
+            artist = self.connections.artist_match(seed["artist"])
+            if artist:
+                return artist["id"]
+        except (OSError, ValueError) as error:
+            if has_recording:
+                raise
+            recording_error = error
+        if not has_recording:
+            recording, error = self.recording_context(seed)
+            matching = artist_ids(recording)
+            if len(matching) == 1:
+                return next(iter(matching))
+            recording_error = recording_error or error
+        if recording_error:
+            raise recording_error
+        return ""
+
+    def artist_catalog(self, identity, records, status):
+        if not self.catalog_slots.acquire(blocking=False):
+            raise ConnectionsBusy
+        try:
+            groups = self.artist_browse("release-group", identity, "artist-credits", CATALOG_RELEASE_LIMIT)
+            recordings = self.artist_browse("recording", identity, "artist-credits", CATALOG_RECORDING_LIMIT)
+        finally:
+            self.catalog_slots.release()
+        return {"tracks": self.catalog_tracks(identity, recordings or [], records, status),
+                "releases": self.catalog_releases(identity, groups or []),
+                "releases_unavailable": groups is None, "recordings_unavailable": recordings is None}
+
+    @staticmethod
+    def catalog_releases(identity, groups):
+        releases = [
+            {"id": item["id"], "title": clean(item.get("title")), "detail": catalog_release_type(item),
+             "year": clean(item.get("first-release-date"), 4), "cover": cover_art(item["id"], "release-group")}
+            for item in groups
+            if valid_id(item.get("id")) and clean(item.get("title")) and identity in artist_ids(item)
+        ]
+        return sorted(releases, key=lambda item: (item["year"], item["title"]), reverse=True)
+
+    def artist_browse(self, kind, identity, includes, limit):
+        def fetch():
+            data = self.connections.metadata.musicbrainz(kind, {
+                "fmt": "json", "artist": identity, "inc": includes, "limit": limit,
+            })
+            if not isinstance(data, dict) or not isinstance(data.get(kind + "s"), list):
+                raise ValueError("MusicBrainz returned an unexpected artist catalog")
+            return data[kind + "s"]
+
+        try:
+            return items(self.connections.metadata.cached(f"music-profile:artist-catalog:{kind}:{identity}", 86400, fetch))
+        except (OSError, ValueError):
+            return None
+
+    @staticmethod
+    def catalog_tracks(artist_id, recordings, records, status):
+        by_id, by_title = {}, {}
+        for record in records:
+            if reference := recording_reference(record):
+                if reference not in by_id or status(record["index"]) == "verified":
+                    by_id[reference] = record
+            else:
+                key = (credit_key(record["artist"]), credit_key(record["title"]))
+                by_title.setdefault(key, []).append(record)
+
+        tracks = {}
+        for row in recordings:
+            identity = row.get("id")
+            if not valid_id(identity) or identity in tracks or artist_id not in artist_ids(row) or row.get("video"):
+                continue
+            title, artist = clean(row.get("title")), clean(credited_names(row))
+            length = row.get("length")
+            if not title or not artist or type(length) is not int or not 0 < length <= 86400000:
+                continue
+            duration = length / 1000
+            version = clean(row.get("disambiguation"))
+            track = {"musicbrainz_id": identity, "title": title, "artist": artist, "album": "",
+                     "duration": duration, "version": version}
+            tracks[identity] = track
+
+        public_credits = Counter((credit_key(track["artist"]), credit_key(track["title"])) for track in tracks.values())
+        for identity, track in tracks.items():
+            match = by_id.get(identity)
+            credit = (credit_key(track["artist"]), credit_key(track["title"]))
+            if match is None and not track["version"] and public_credits[credit] == 1:
+                candidates = [record for record in by_title.get(credit, ())
+                              if record.get("length") and abs(record["length"] - track["duration"]) <= 2]
+                match = candidates[0] if len(candidates) == 1 else None
+            if match:
+                track.update(track_id=match["index"], ready=status(match["index"]) == "verified",
+                             album=match.get("album", ""))
+        return list(tracks.values())
 
     def album(self, identity, seed):
         recording = {}

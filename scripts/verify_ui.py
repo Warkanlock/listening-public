@@ -62,6 +62,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.request
 from contextlib import closing, contextmanager
@@ -75,6 +76,7 @@ PROFILE_ARTIST = "00000000-0000-0000-0000-000000000014"
 PROFILE_ALBUM = "00000000-0000-0000-0000-000000000015"
 PROFILE_EDITION = "00000000-0000-0000-0000-000000000016"
 PROFILE_MISSING = "00000000-0000-0000-0000-000000000017"
+PROFILE_CATALOG_ONLY = "00000000-0000-0000-0000-00000000001a"
 PROFILE_ASLEEP = "00000000-0000-0000-0000-000000000018"
 PROFILE_SINGLE = "00000000-0000-0000-0000-000000000019"
 
@@ -242,11 +244,22 @@ def seed_state(app):
     asleep = {"id": PROFILE_ASLEEP, "title": "Asleep", "length": 48000, "artist-credit": credit, "releases": [edition]}
     missing = {"id": PROFILE_MISSING, "title": "New Song", "length": 60000, "artist-credit": credit}
     query = f'recording:{quote_search("Asleep")} AND artist:{quote_search("The Smiths")}'
+    catalog_only = {**missing, "id": PROFILE_CATALOG_ONLY, "title": "Catalog Only"}
+    artist_query = f'artist:{quote_search("The Smiths")} OR alias:{quote_search("The Smiths")}'
     profile_cache = {
+        "artist-graph:name:" + artist_query.casefold(): {"artists": [dict(credit[0]["artist"], score=100)]},
         "artist-graph:recording-search:" + query.casefold(): {"recordings": [asleep]},
         f"artist-graph:recording:{PROFILE_ASLEEP}": asleep,
-        f"artist-graph:artist:{PROFILE_ARTIST}": {"id": PROFILE_ARTIST, "name": "The Smiths",
-                                                "type": "Group", "release-groups": [album, single]},
+        f"artist-graph:artist:{PROFILE_ARTIST}": {
+            "id": PROFILE_ARTIST, "name": "The Smiths", "type": "Group", "release-groups": [album, single],
+        },
+        f"artist-graph:artist-details:{PROFILE_ARTIST}": {
+            "id": PROFILE_ARTIST, "name": "The Smiths", "type": "Group",
+            "begin-area": {"name": "Manchester"}, "life-span": {"begin": "1982", "end": "1987"},
+            "genres": [{"name": "indie rock"}],
+        },
+        f"music-profile:artist-catalog:release-group:{PROFILE_ARTIST}": [album, single],
+        f"music-profile:artist-catalog:recording:{PROFILE_ARTIST}": [asleep, catalog_only],
         f"artist-popularity:recordings:{PROFILE_ARTIST}": [
             {"recording_mbid": PROFILE_MISSING, "recording_name": "New Song", "artist_name": "The Smiths",
              "release_name": "Louder Than Bombs", "length": 60000, "total_listen_count": 200},
@@ -688,12 +701,14 @@ def verify_landing(browser, base, output, errors, warnings):
             assert response.status == 200
             page.get_by_role("heading", level=1, name="Your music, wherever you listen.").wait_for()
             assert page.get_by_role("navigation").get_by_role("link", name="Open the app").get_attribute("href") == "/"
-            sleeve = page.locator(".about-sleeve")
-            assert sleeve.locator("img").evaluate("img => img.complete && img.naturalWidth > 0")
+            sleeve = page.locator(".about-sleeve").locator("img")
+            sleeve.evaluate("image => image.decode()")
+            assert sleeve.evaluate("image => image.naturalWidth > 0"), "Landing sleeve image is empty"
             assert page.get_by_role("link", name="Explore listening features").get_attribute("href") == "#showcase"
             assert page.get_by_role("navigation").get_by_role("link", name="Features").get_attribute("href") == "#showcase"
             logo = page.get_by_role("link", name="listening.", exact=True).first.locator("img")
-            assert logo.evaluate("img => img.complete && img.naturalWidth > 0")
+            logo.evaluate("image => image.decode()")
+            assert logo.evaluate("image => image.naturalWidth > 0"), "Landing logo image is empty"
             hero_library = page.get_by_role("img", name="Library and queue in Listening")
             hero_library.evaluate("image => image.decode()")
             assert hero_library.evaluate("image => image.naturalWidth > 0")
@@ -2941,8 +2956,8 @@ def run_browser(server, output):
                 verify_landing(browser, server.base, output, errors, warnings)
                 item.ok = True
                 item.detail = "Both routes, feature screenshots, device setup links, and keyboard and touch previews"
-            except Exception as error:
-                item.detail = str(error)
+            except Exception:
+                item.detail = traceback.format_exc()
 
             item = surface("library-search-link")
             linked = browser.new_page()
@@ -4478,7 +4493,7 @@ def run_browser(server, output):
                     return result.tracks.find(track => track.title === 'Asleep').id;
                 }""")
                 profiles_panel = profiles.get_by_role("region", name="Music profile")
-                artist_path = f"**/api/music-profile/artist/{index}"
+                artist_path = f"**/api/music-profile/artist-page/{index}"
                 album_path = f"**/api/music-profile/album/{index}"
                 pending_profile = []
                 pending_album = []
@@ -4532,17 +4547,28 @@ def run_browser(server, output):
                 assert byline.evaluate("(el) => getComputedStyle(el).textDecorationLine.includes('underline')")
                 byline.press("Enter")
                 profiles_panel.get_by_role("status").filter(has_text="Loading artist").wait_for()
-                artist_tab = profiles.get_by_role("tab", name="Artist", exact=True)
-                assert artist_tab.evaluate("(el) => document.activeElement === el")
+                assert profiles.get_by_role("dialog", name="Asleep").count() == 0
+                assert profiles.locator("main .artist-page").is_visible()
+                back_to_room = profiles_panel.get_by_role("button", name="Back to previous view")
+                assert back_to_room.evaluate("(el) => document.activeElement === el"), "Artist navigation did not take focus"
                 assert profiles_panel.locator(".artist-overview-hero").is_visible()
                 assert profiles_panel.locator(".music-profile-track[data-loading][data-ranked]").count() == 4
                 profiles.screenshot(path=str(output / "music-profile-artist-loading.png"))
                 pending_profile.pop().continue_()
                 profiles.unroute(artist_path)
-                profiles_panel.get_by_role("heading", name="The Smiths").wait_for()
-                profiles.get_by_role("tab", name="Track list", exact=True).click()
-                byline.click()
-                profiles_panel.get_by_role("heading", name="The Smiths").wait_for()
+                profiles_panel.get_by_role("heading", name="The Smiths", level=1).wait_for()
+                profiles_panel.get_by_text("Group · Manchester · 1982–1987", exact=True).wait_for()
+                profiles_panel.get_by_text("indie rock", exact=True).wait_for()
+                back_to_room.click()
+                song_title = row.get_by_role("button", name="Asleep", exact=True)
+                song_title.wait_for()
+                profiles.wait_for_function("document.activeElement.dataset.profileOrigin?.startsWith('song-')")
+                row.get_by_role("button", name="Open artist The Smiths").click()
+                profiles_panel.get_by_role("heading", name="The Smiths", level=1).wait_for()
+                more_songs = profiles_panel.get_by_role("region", name="More songs from MusicBrainz")
+                more_songs.get_by_role("button", name="Find a copy Catalog Only").wait_for()
+                assert more_songs.get_by_text("Not downloaded", exact=False).count() == 1
+                assert not more_songs.get_by_text("Asleep", exact=True).count()
                 popular = profiles_panel.get_by_role("region", name="Popular songs")
                 popular.get_by_role("button", name="Find a copy New Song").wait_for()
                 assert "New Song" in popular.get_by_role("listitem").first.inner_text()
@@ -4579,14 +4605,16 @@ def run_browser(server, output):
                 profiles_panel.get_by_role("button", name="Back", exact=True).click()
                 album_release.click()
                 profiles.get_by_role("heading", name="Track list").wait_for()
-                assert profiles.get_by_role("dialog").evaluate("(el) => el.scrollTop < 2"), "Cached album retained artist scroll"
+                scroll_top = profiles.evaluate("window.scrollY")
+                assert scroll_top < 2, f"Cached album retained artist scroll ({scroll_top}px)"
                 profiles.set_viewport_size({"width": 1440, "height": 900})
                 with profiles.expect_request(lambda request: request.url.endswith("/api/session")
                                              and request.method == "POST") as playing:
                     profiles_panel.get_by_role("button", name="Play Asleep", exact=True).click()
                 assert playing.value.post_data_json["op"] == "play_album"
                 assert playing.value.post_data_json["track_ids"] == [index]
-                profiles.get_by_role("button", name="Close song information").click()
+                profiles_panel.get_by_role("button", name="Back", exact=True).click()
+                back_to_room.click()
                 player_album = profiles.locator(".player").get_by_role(
                     "button", name="Open album Louder Than Bombs", exact=True)
                 idle_color = player_album.evaluate("(el) => getComputedStyle(el).color")
@@ -4604,6 +4632,9 @@ def run_browser(server, output):
                 profiles.set_viewport_size({"width": 390, "height": 844})
                 assert profiles_panel.evaluate("(el) => el.scrollWidth <= el.clientWidth + 1"), "Album track list overflows"
                 profiles.screenshot(path=str(output / "music-profile-album.png"))
+                profiles.get_by_role("button", name="Close song information").click()
+                profiles.locator(".player").get_by_role("button", name="Open artist The Smiths").click()
+                more_songs.get_by_role("button", name="Find a copy Catalog Only").wait_for()
                 pending_request = []
 
                 def pause_copy(route):
@@ -4613,7 +4644,7 @@ def run_browser(server, output):
                         route.continue_()
 
                 profiles.route("**/api/requests", pause_copy)
-                find_copy = profiles_panel.get_by_role("button", name="Find a copy New Song", exact=True)
+                find_copy = more_songs.get_by_role("button", name="Find a copy Catalog Only", exact=True)
                 idle_width = find_copy.bounding_box()["width"]
                 with profiles.expect_request(lambda request: request.url.endswith("/api/requests")
                                              and request.method == "POST") as queued:
@@ -4623,13 +4654,14 @@ def run_browser(server, output):
                 assert find_copy.get_attribute("aria-busy") == "true"
                 assert find_copy.evaluate("(el) => el === document.activeElement")
                 assert abs(find_copy.bounding_box()["width"] - idle_width) < 1
-                assert queued.value.post_data_json["musicbrainz_id"] == PROFILE_MISSING
+                assert queued.value.post_data_json["musicbrainz_id"] == PROFILE_CATALOG_ONLY
+                assert queued.value.post_data_json["duration"] == 60
                 pending_request.pop().continue_()
                 profiles.get_by_role("button", name="Confirm and search", exact=True).wait_for()
                 item.ok = True
-                item.detail = "Aligned album loading rows on desktop and phone, artist loading state, reduced motion, direct album navigation, playback, and copy requests"
-            except Exception as error:
-                item.detail = repr(error)
+                item.detail = "Standalone artist page on desktop and phone, MusicBrainz facts and missing recordings, discography, playback, and copy requests"
+            except Exception:
+                item.detail = traceback.format_exc()
             finally:
                 profiles.close()
         except Exception as error:

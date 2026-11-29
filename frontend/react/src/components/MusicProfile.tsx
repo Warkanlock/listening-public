@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { api, BUSY_STATUSES, statusLabel, time, type Mp3Retry, type RequestRow } from "../api";
 import { canChooseFormat, needsCopyChoice, requestStage, requestStageLabel } from "../requestState";
 import { useStore } from "../store";
@@ -14,6 +14,7 @@ type Related = { id: string; title: string; detail?: string; year?: string };
 type Release = Related & { cover?: string; listens?: number };
 type LibraryAlbum = { title: string; track_id: number; cover?: string; plays?: number };
 type Highlights = { tracks: Track[]; albums: Release[]; releases: Release[] };
+type ArtistCatalog = { tracks: Track[]; releases: Release[]; releases_unavailable: boolean; recordings_unavailable: boolean };
 type Track = {
   track_id?: number; ready?: boolean; title: string; artist: string; album: string;
   duration: number; musicbrainz_id: string; version?: string; disc?: number; number?: string; request?: RequestRow; library_only?: boolean;
@@ -25,7 +26,8 @@ export type Profile = {
   kind: "artist" | "album"; identity?: string; title: string; artist?: string;
   artist_id?: string; detail?: string; description?: string; area?: string; year?: string; edition?: string;
   unavailable?: boolean; truncated?: boolean;
-  releases?: Release[]; connections?: Related[]; library_albums?: LibraryAlbum[];
+  begin_year?: string; end_year?: string; genres?: string[];
+  connections?: Related[]; library_albums?: LibraryAlbum[];
   library?: { tracks: number; ready: number; albums: number };
   tracks: Track[];
 };
@@ -47,7 +49,9 @@ function playableRef(track: Track, row?: RequestRow | null): PlayRef | undefined
 
 const numberFormat = new Intl.NumberFormat();
 
-function ProfileTrack({ track, albumQueue, rank }: { track: Track; albumQueue: PlayRef[]; rank?: number }) {
+function ProfileTrack({ track, albumQueue, rank, fromCatalog }: {
+  track: Track; albumQueue: PlayRef[]; rank?: number; fromCatalog?: boolean;
+}) {
   const store = useStore();
   const [submitted, setSubmitted] = useState<RequestRow | null>(null);
   const [pending, setPending] = useState(false);
@@ -89,15 +93,17 @@ function ProfileTrack({ track, albumQueue, rank }: { track: Track; albumQueue: P
   return <li className="music-profile-track" data-ranked={rank !== undefined || undefined}>
     <span className="music-profile-track-number">{rank ?? track.number ?? (track.library_only ? "Library" : "")}</span>
     {rank !== undefined && <span className="artist-cover artist-song-cover" aria-hidden="true"><CoverArt cover={track.cover} /></span>}
-    <span className="music-profile-track-copy"><strong>{track.title}</strong><small>{[rank !== undefined ? track.album : track.artist,
+    <span className="music-profile-track-copy"><strong>{track.title}</strong><small>{[rank !== undefined && !fromCatalog ? track.album : track.artist,
+      fromCatalog && track.version,
       track.duration > 0 && time(track.duration),
       track.listens && `${numberFormat.format(track.listens)} listens`,
       track.plays && `${numberFormat.format(track.plays)} ${track.plays === 1 ? "play" : "plays"}`,
-      !ready && (copyStatus === "not_found" || copyStatus === "unavailable") && statusLabel(copyStatus)].filter(Boolean).join(" · ")}</small></span>
+      !ready && (copyStatus === "not_found" || copyStatus === "unavailable") && statusLabel(copyStatus),
+      fromCatalog && !ready && !row && !copyStatus && "Not downloaded"].filter(Boolean).join(" · ")}</small></span>
     {stopped ? row && <RetryRequestButton request={row} title={track.title} /> :
     !ready && !store.member && retry ? <TryMp3Button retry={retry} title={track.title} /> :
     (ready || !store.member && (canRequest || row)) && <RoomAction primary={ready} disabled={busy} aria-disabled={pending || undefined}
-      aria-busy={pending} aria-label={`${label} ${track.title}`} onClick={() => void act()}>
+      aria-busy={pending} aria-label={`${label} ${track.title}${fromCatalog && track.version ? ` (${track.version})` : ""}`} onClick={() => void act()}>
       <span className="music-profile-action-label" data-pending={pending}>
         <span>{label}</span>{pending && <Spinner />}
       </span>
@@ -122,7 +128,7 @@ function ArtistProfileLoading({ title }: { title?: string }) {
   return <div className="artist-overview">
     <header className="artist-overview-hero">
       <div className="artist-identity">
-        <h2>{title || "Artist"}</h2>
+        <h1>{title || "Artist"}</h1>
         <LoadingStatus>Loading artist…</LoadingStatus>
         <div className="artist-hero-actions" aria-hidden="true">
           <span className="music-profile-placeholder-action ui-skeleton-line" />
@@ -187,13 +193,18 @@ function ArtistOverview({ profile, open }: { profile: Profile; open: (target: Ta
   const store = useStore();
   const id = useId();
   const [highlights, setHighlights] = useState<Highlights | null>(null);
+  const [catalog, setCatalog] = useState<ArtistCatalog | null>(null);
+  const [catalogAttempt, setCatalogAttempt] = useState(0);
+  const [catalogLoading, setCatalogLoading] = useState(!!profile.identity);
+  const [showCatalogSongs, setShowCatalogSongs] = useState(false);
   const [showSongs, setShowSongs] = useState(false);
   const [showLibrary, setShowLibrary] = useState(false);
   const [showReleases, setShowReleases] = useState(false);
   const [filter, setFilter] = useState(releaseFilters[0]);
   const [playing, setPlaying] = useState(false);
   const localAlbums = profile.library_albums ?? [];
-  const catalogReleases = profile.releases ?? [];
+  const catalogReleases = catalog?.releases ?? [];
+  const catalogSongs = catalog?.tracks.filter(track => playableRef(track, requestFor(track, store.requestRows)) === undefined) ?? [];
   const popular = highlights?.tracks ?? [];
   const popularAlbums = highlights?.albums ?? [];
   const popularReleases = highlights?.releases ?? [];
@@ -212,14 +223,30 @@ function ArtistOverview({ profile, open }: { profile: Profile; open: (target: Ta
     : latestRelease ? catalogTile(latestRelease)
     : localAlbums[0] ? libraryTile(localAlbums[0]) : null;
   const featuredHeading = topPublicRelease ? (popularAlbums.length ? "Top album" : "Top release")
-    : playedRelease ? "Most played release" : latestRelease ? "Latest listed release" : "From your library";
+    : playedRelease ? "Most played release" : latestRelease ? "From the MusicBrainz catalog" : "From your library";
   const hasLocalRanking = matchedTracks.some(track => !!track.plays);
   const songHeading = showingPopular ? "Popular songs" : hasLocalRanking ? "Most played here" : "Songs in your library";
   const filters = releaseFilters.filter(option => !option.types.length
     || catalogReleases.some(release => option.types.includes(release.detail ?? "")));
   const filtered = filter.types.length ? catalogReleases.filter(release => filter.types.includes(release.detail ?? "")) : catalogReleases;
   const library = profile.library;
-  const description = [profile.detail, profile.area, profile.description].filter(Boolean).join(" · ");
+  const lifespan = profile.begin_year && (profile.end_year ? `${profile.begin_year}–${profile.end_year}`
+    : profile.detail === "Person" ? `Born ${profile.begin_year}`
+    : profile.detail === "Group" ? `Formed ${profile.begin_year}` : profile.begin_year);
+  const description = [profile.detail, profile.area, lifespan, profile.description].filter(Boolean).join(" · ");
+
+  useEffect(() => {
+    if (!profile.identity) return;
+    const controller = new AbortController();
+    void api<ArtistCatalog>(`/api/music-profile/artist-catalog/${profile.identity}`, { signal: controller.signal })
+      .then(result => { if (!controller.signal.aborted) setCatalog(result); })
+      .catch(() => {
+        if (!controller.signal.aborted) setCatalog(previous => previous
+          ?? { tracks: [], releases: [], releases_unavailable: true, recordings_unavailable: true });
+      })
+      .finally(() => { if (!controller.signal.aborted) setCatalogLoading(false); });
+    return () => controller.abort();
+  }, [profile.identity, catalogAttempt]);
 
   useEffect(() => {
     if (!profile.identity) return;
@@ -243,8 +270,10 @@ function ArtistOverview({ profile, open }: { profile: Profile; open: (target: Ta
   return <div className="artist-overview">
     <header className="artist-overview-hero">
       <div className="artist-identity">
-        <h2>{profile.title || "Artist"}</h2>
+        <h1>{profile.title || "Artist"}</h1>
         {description && <p>{description}</p>}
+        {!!profile.genres?.length && <p>{profile.genres.join(" · ")}</p>}
+        {!profile.identity && !profile.unavailable && <p>No exact artist match in MusicBrainz.</p>}
         <div className="artist-hero-actions">
           {ready.length > 0 && <RoomAction primary icon={playing ? undefined : "play"}
             aria-busy={playing} aria-disabled={playing || undefined} onClick={() => void playArtist()}>
@@ -264,7 +293,7 @@ function ArtistOverview({ profile, open }: { profile: Profile; open: (target: Ta
       <section className="artist-overview-section" aria-labelledby={`${id}-songs`}>
         <header className="artist-section-head">
           <div>
-            <h3 id={`${id}-songs`}>{songHeading}</h3>
+            <h2 id={`${id}-songs`}>{songHeading}</h2>
             {showingPopular ? <p>Ranked by public ListenBrainz listens</p>
               : hasLocalRanking && <p>Ranked by completed plays</p>}
           </div>
@@ -287,7 +316,7 @@ function ArtistOverview({ profile, open }: { profile: Profile; open: (target: Ta
       </section>
       {featured && <section className="artist-overview-section artist-featured" aria-labelledby={`${id}-featured`}>
         <header className="artist-section-head">
-          <h3 id={`${id}-featured`}>{featuredHeading}</h3>
+          <h2 id={`${id}-featured`}>{featuredHeading}</h2>
         </header>
         <button type="button" className="artist-featured-release" aria-label={`Open release ${featured.title}`}
           onClick={() => open(featured.target)}>
@@ -303,20 +332,30 @@ function ArtistOverview({ profile, open }: { profile: Profile; open: (target: Ta
     </div>
     {popularAlbums.length > 0 && <section className="artist-overview-section" aria-labelledby={`${id}-popular-albums`}>
       <header className="artist-section-head"><div>
-        <h3 id={`${id}-popular-albums`}>Popular albums</h3>
+        <h2 id={`${id}-popular-albums`}>Popular albums</h2>
         <p>Ranked by public ListenBrainz listens</p>
       </div></header>
       <ReleaseShelf releases={popularAlbums.map(catalogTile)} open={open} />
     </section>}
     {popularReleases.length > 0 && <section className="artist-overview-section" aria-labelledby={`${id}-popular-releases`}>
-      <header className="artist-section-head"><h3 id={`${id}-popular-releases`}>Other popular releases</h3></header>
+      <header className="artist-section-head"><h2 id={`${id}-popular-releases`}>Other popular releases</h2></header>
       <ReleaseShelf releases={popularReleases.map(catalogTile)} open={open} />
     </section>}
+    {catalogLoading && <LoadingStatus>Loading MusicBrainz catalog…</LoadingStatus>}
+    {!catalogLoading && (catalog?.releases_unavailable || catalog?.recordings_unavailable) && <div className="artist-catalog-status">
+      <p role="status">{catalog.releases_unavailable && catalog.recordings_unavailable
+        ? "The MusicBrainz catalog is temporarily unavailable."
+        : catalog.releases_unavailable ? "MusicBrainz releases are temporarily unavailable." : "MusicBrainz recordings are temporarily unavailable."}</p>
+      <RoomAction onClick={() => {
+        setCatalogLoading(true);
+        setCatalogAttempt(attempt => attempt + 1);
+      }}>Retry catalog</RoomAction>
+    </div>}
     {catalogReleases.length > 0 && <section className="artist-overview-section" aria-labelledby={`${id}-discography`}>
       <header className="artist-section-head">
-        <h3 id={`${id}-discography`}>Discography</h3>
+        <h2 id={`${id}-discography`}>Discography</h2>
         {filtered.length > 6 && <RoomAction aria-expanded={showReleases} onClick={() => setShowReleases(!showReleases)}>
-          {showReleases ? "Show fewer releases" : "Show all releases"}
+          {showReleases ? "Show fewer releases" : "Show more releases"}
         </RoomAction>}
       </header>
       {filters.length > 1 && <div className="filter-tabs artist-release-filters" role="group" aria-label="Release type">
@@ -325,12 +364,28 @@ function ArtistOverview({ profile, open }: { profile: Profile; open: (target: Ta
       </div>}
       <ReleaseShelf releases={(showReleases ? filtered : filtered.slice(0, 6)).map(catalogTile)} open={open} />
     </section>}
+    {catalogSongs.length > 0 && <section className="artist-overview-section" aria-labelledby={`${id}-catalog-songs`}>
+      <header className="artist-section-head"><div>
+        <h2 id={`${id}-catalog-songs`}>More songs from MusicBrainz</h2>
+        <p>Recordings without a playable copy in this room</p>
+      </div></header>
+      <ol className="music-profile-tracks" id={`${id}-catalog-list`}>
+        {(showCatalogSongs ? catalogSongs : catalogSongs.slice(0, 5)).map((track, index) => <ProfileTrack
+          key={track.musicbrainz_id} track={track} albumQueue={[]} rank={index + 1} fromCatalog />)}
+      </ol>
+      {catalogSongs.length > 5 && <div>
+        <RoomAction aria-expanded={showCatalogSongs} aria-controls={`${id}-catalog-list`}
+          onClick={() => setShowCatalogSongs(show => !show)}>
+          {showCatalogSongs ? "Show fewer catalog songs" : "Show more catalog songs"}
+        </RoomAction>
+      </div>}
+    </section>}
     {localAlbums.length > 0 && <section className="artist-overview-section" aria-labelledby={`${id}-library`}>
-      <header className="artist-section-head"><h3 id={`${id}-library`}>Albums in your library</h3></header>
+      <header className="artist-section-head"><h2 id={`${id}-library`}>Albums in your library</h2></header>
       <ReleaseShelf releases={localAlbums.map(libraryTile)} open={open} />
     </section>}
     {!!profile.connections?.length && <section className="artist-overview-section" aria-labelledby={`${id}-related`}>
-      <header className="artist-section-head"><h3 id={`${id}-related`}>Bands and related artists</h3></header>
+      <header className="artist-section-head"><h2 id={`${id}-related`}>Bands and related artists</h2></header>
       <ul className="music-profile-releases">{profile.connections.map(artist => <li key={artist.id}>
         <button type="button" className="music-profile-link" onClick={() => open({ kind: "artist", id: artist.id, title: artist.title })}>
           {artist.title}<small>{artist.detail}</small>
@@ -340,19 +395,26 @@ function ArtistOverview({ profile, open }: { profile: Profile; open: (target: Ta
   </div>;
 }
 
-export function MusicProfile({ root, cache, resetScroll }: {
+export function MusicProfile({ root, cache, resetScroll, onBack }: {
   root: Target;
   cache: Map<string, Profile>;
   resetScroll: () => void;
+  onBack?: () => void;
 }) {
   const store = useStore();
   const [trail, setTrail] = useState<Target[]>([root]);
+  const navigation = useRef<HTMLButtonElement>(null);
   const [result, setResult] = useState<{ path: string; profile: Profile } | null>(null);
   const [failure, setFailure] = useState<{ path: string; message: string } | null>(null);
   const [playingAlbum, setPlayingAlbum] = useState(false);
   const [retry, setRetry] = useState(0);
   const current = trail.at(-1)!;
-  const path = `/api/music-profile/${current.kind}/${current.id}`;
+  const path = `/api/music-profile/${current.kind === "artist" ? "artist-page" : current.kind}/${current.id}`;
+  const AlbumTitle = onBack ? "h1" : "h2";
+
+  useEffect(() => {
+    if (onBack) navigation.current?.focus({ preventScroll: true });
+  }, [path, onBack]);
   const profile = cache.get(path) ?? (result?.path === path ? result.profile : null);
   const message = failure?.path === path ? failure.message : "";
   const albumQueue = profile?.kind === "album"
@@ -379,6 +441,10 @@ export function MusicProfile({ root, cache, resetScroll }: {
   }, [path, retry, cache]);
 
   const open = (next: Target) => {
+    if (!onBack && next.kind === "artist") {
+      store.openArtistPage(next.id, next.title);
+      return;
+    }
     setFailure(null);
     resetScroll();
     setTrail(previous => [...previous, next]);
@@ -391,21 +457,29 @@ export function MusicProfile({ root, cache, resetScroll }: {
   };
 
   return <section className="music-profile" aria-label="Music profile">
-    {trail.length > 1 && <RoomAction icon="back" onClick={() => {
-      setFailure(null);
-      resetScroll();
-      setTrail(previous => previous.slice(0, -1));
-    }}>Back</RoomAction>}
+    {(onBack || trail.length > 1) && <div className="music-profile-navigation">
+      <RoomAction ref={navigation} icon="back" onClick={() => {
+        if (trail.length === 1) {
+          onBack?.();
+          return;
+        }
+        setFailure(null);
+        resetScroll();
+        setTrail(previous => previous.slice(0, -1));
+      }}>{trail.length > 1 ? "Back" : "Back to previous view"}</RoomAction>
+    </div>}
     {!message && profile?.unavailable && <div className="connections-panel">
       <p role="status">MusicBrainz is temporarily unavailable. Your library matches are still here.</p>
       <RoomAction onClick={reload}>Retry MusicBrainz</RoomAction>
     </div>}
-    {message ? <div className="connections-panel"><p role="alert">{message}</p>
+    {message ? <div className="connections-panel">
+      {onBack && <h1>{current.title || (current.kind === "artist" ? "Artist" : "Album information")}</h1>}
+      <p role="alert">{message}</p>
       <RoomAction onClick={reload}>Try again</RoomAction></div>
       : !profile ? current.kind === "artist" ? <ArtistProfileLoading title={current.title} /> : <>
         <header className="music-profile-head music-profile-album-head">
           <div className="music-profile-album-details">
-            <h2>{current.title || "Album information"}</h2>
+            <AlbumTitle>{current.title || "Album information"}</AlbumTitle>
             <LoadingStatus>Loading album…</LoadingStatus>
           </div>
           <span className="music-profile-placeholder-action ui-skeleton-line" aria-hidden="true" />
@@ -419,7 +493,7 @@ export function MusicProfile({ root, cache, resetScroll }: {
       : <>
         <header className="music-profile-head music-profile-album-head">
           <div className="music-profile-album-details">
-            <h2>{profile.title || "Album information"}</h2>
+            <AlbumTitle>{profile.title || "Album information"}</AlbumTitle>
             {profile.artist_id && <button type="button" className="music-profile-byline"
               onClick={() => open({ kind: "artist", id: profile.artist_id!, title: profile.artist })}>{profile.artist}</button>}
             <p>{[profile.artist_id ? "" : profile.artist, profile.detail, profile.year, profile.area, profile.description].filter(Boolean).join(" · ")}</p>

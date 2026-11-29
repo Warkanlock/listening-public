@@ -163,7 +163,7 @@ export function Player() {
               onClick={event => openLayer("now-playing", event.currentTarget)}><strong>{track.title}</strong></button>
             {canOpenMusicProfile(track.id) ? <div className="music-profile-player-links">
               <button type="button" className="music-profile-byline" aria-label={`Open artist ${track.artist}`}
-                onClick={event => store.openSongInfo(track.id, "artist-profile", event.currentTarget)}>{track.artist}</button>
+                onClick={event => store.openArtistPage(track.id, track.artist, event.currentTarget)}>{track.artist}</button>
               {track.album && <button type="button" className="music-profile-byline" aria-label={`Open album ${track.album}`}
                 onClick={event => store.openSongInfo(track.id, "album-tracks", event.currentTarget)}>{track.album}</button>}
             </div> : <span>{track.artist}</span>}
@@ -290,6 +290,10 @@ export function Player() {
     </footer>
     {layer === "now-playing" && track && (
       <NowPlaying track={track} timeline={timeline} transport={transport} close={closeLayer}
+        openArtist={() => {
+          closeLayer(false);
+          store.openArtistPage(track.id, track.artist, store.playerTrigger);
+        }}
         explore={(id, mode) => {
           closeLayer(false);
           store.openSongInfo(id, mode, store.playerTrigger);

@@ -12,6 +12,7 @@ CONNECTION_PATH = re.compile(r"/api/connections/(?:(song|album)/([1-9][0-9]{0,9}
                              + MBID.pattern + r"))")
 INCLUDES = {
     "artist": "artist-rels+release-groups+artist-credits",
+    "artist-details": "artist-rels+genres",
     "recording": "artist-credits+artist-rels+releases+release-groups+isrcs",
     "release-group": "artist-credits+releases",
     "release": "artist-rels",
@@ -123,8 +124,9 @@ class ArtistConnections:
         args = {"fmt": "json", "inc": INCLUDES[kind]}
         if kind == "artist":
             args["type"] = "album|ep"
+        entity = "artist" if kind == "artist-details" else kind
         data = self.metadata.cached(f"artist-graph:{kind}:{identity}", 30 * 86400,
-                                    lambda: self.metadata.musicbrainz(f"{kind}/{identity}", args))
+                                    lambda: self.metadata.musicbrainz(f"{entity}/{identity}", args))
         if not isinstance(data, dict) or data.get("id") != identity:
             raise ValueError("MusicBrainz returned an unexpected credit")
         return data

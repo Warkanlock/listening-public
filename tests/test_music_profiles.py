@@ -82,6 +82,49 @@ class MusicProfilesTests(unittest.TestCase):
         self.assertEqual(result["library"], {"tracks": 1, "ready": 1, "albums": 1})
         self.assertEqual(result["library_albums"], [{"title": "Fixture Album", "track_id": 8}])
 
+    def test_artist_details_do_not_depend_on_the_catalog(self):
+        self.connections.payload.return_value = {"id": ARTIST,
+            "begin-area": {"name": "Manchester"}, "life-span": {"begin": "1982", "end": "1987"},
+            "genres": [{"name": "indie rock"}]}
+        self.connections.graph.return_value = {"root": {"title": "Fixture Band", "detail": "Group"}, "edges": []}
+        result = self.profiles.lookup("artist-page", ARTIST, None, [], lambda _: "")
+        self.assertEqual((result["area"], result["begin_year"], result["end_year"], result["genres"]),
+                         ("Manchester", "1982", "1987", ["indie rock"]))
+        self.connections.metadata.musicbrainz.assert_not_called()
+
+    def test_existing_artist_endpoint_still_lists_releases_for_installed_clients(self):
+        other_artist = [{"artist": {"id": OTHER, "name": "Guest Artist"}}]
+        self.connections.payload.return_value = {"id": ARTIST, "release-groups": [
+            {"id": ALBUM, "title": "Joint Album", "artist-credit": CREDIT + other_artist},
+        ]}
+        self.connections.graph.return_value = {"root": {"title": "Fixture Band", "detail": "Group"}, "edges": []}
+        result = self.profiles.lookup("artist", ARTIST, None, [], lambda _: "")
+        self.assertEqual(result["releases"][0]["id"], ALBUM)
+
+    def test_artist_catalog_keeps_releases_when_recordings_fail(self):
+        self.connections.metadata.cached.side_effect = lambda _, __, load: load()
+        self.connections.metadata.musicbrainz.side_effect = [
+            {"release-groups": [{"id": ALBUM, "title": "Fixture Album", "artist-credit": CREDIT}]},
+            OSError("temporarily unavailable"),
+        ]
+        result = self.profiles.artist_catalog(ARTIST, [], lambda _: "")
+        self.assertEqual(result["releases"][0]["id"], ALBUM)
+        self.assertEqual(result["tracks"], [])
+        self.assertTrue(result["recordings_unavailable"])
+        self.assertFalse(result["releases_unavailable"])
+
+    def test_artist_catalog_enables_copy_requests_without_marking_a_distinct_recording_ready(self):
+        recordings = [
+            {"id": FIRST, "title": "One", "length": 120000, "artist-credit": CREDIT},
+            {"id": SECOND, "title": "Two", "length": 120000, "artist-credit": CREDIT},
+            {"id": OTHER, "title": "Two", "length": 120000, "artist-credit": CREDIT},
+        ]
+        tracks = self.profiles.catalog_tracks(ARTIST, recordings,
+            [local(8, "One", FIRST), local(9, "Two")], lambda _: "verified")
+        self.assertEqual([(item["musicbrainz_id"], item.get("track_id")) for item in tracks],
+                         [(FIRST, 8), (SECOND, None), (OTHER, None)])
+        self.assertEqual(tracks[2]["duration"], 120)
+
     def test_popular_recordings_keep_public_rank_and_only_link_matching_versions(self):
         payload = [
             {"recording_mbid": FIRST, "recording_name": "One", "artist_name": "Fixture Band",

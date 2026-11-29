@@ -42,7 +42,7 @@ from metadata.discovery_trail import LibraryRecordings
 from catalog.catalog import spotify_share_url
 from system.normalize import normalize_title
 
-MUSICBRAINZ_HEADERS = {"User-Agent": "ListeningRoom/1.2 (personal local music manager)",
+MUSICBRAINZ_HEADERS = {"User-Agent": "ListeningRoom/1.2 (https://github.com/Warkanlock/listening-public)",
                        "Accept": "application/json"}
 LISTENBRAINZ_HEADERS = {"User-Agent": "ListeningRoom/1.2 (personal music library)",
                         "Accept": "application/json"}

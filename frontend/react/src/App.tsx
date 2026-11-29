@@ -26,6 +26,7 @@ import { SearchField } from "./components/SearchField";
 import { ShortcutsDialog } from "./components/ShortcutsDialog";
 import { SongDialog } from "./components/SongDialog";
 import { LyricsStage } from "./components/LyricsStage";
+import { ArtistPage } from "./views/ArtistPage";
 import { Collection } from "./views/Collection";
 import { PlaylistComposer } from "./components/PlaylistComposer";
 import { PrivatePlaylists } from "./views/PrivatePlaylists";
@@ -43,7 +44,7 @@ import { Insights } from "./views/Insights";
 import { Hiking } from "./views/Hiking";
 import { isTripPlanningHash, setOfflineAccount } from "./hikingStorage";
 
-type NavItem = { view: View; icon: RoomIconName; label: string; access?: "host" | "named"; dock?: true };
+type NavItem = { view: Exclude<View, "artist">; icon: RoomIconName; label: string; access?: "host" | "named"; dock?: true };
 
 const NAV_GROUPS: readonly { title: string; items: readonly NavItem[] }[] = [
   { title: "Your music", items: [
@@ -374,11 +375,16 @@ function Shell({ role }: { role: RoomRole }) {
   return (
     <PlaylistComposer named={named}><div className={`app-shell${store.queueOpen ? " queue-visible" : ""}`}>
       <Sidebar named={named} />
-      <main className="main-area" ref={mainRef}>
+      <main id="room-main" className="main-area" ref={mainRef} tabIndex={-1}>
         {store.view !== "hiking" && <RoomRecovery role={role} />}
         <div className="room-content" hidden={store.roomConnection !== "ready"}>
           <Topbar controller={controller} role={role} />
           {store.view === "all" ? <Collection /> : null}
+          {store.view === "artist" && store.artistPage && <ArtistPage key={store.artistPage.id}
+            target={store.artistPage} resetScroll={() => {
+              if (matchMedia("(max-width: 650px)").matches) window.scrollTo(0, 0);
+              else mainRef.current?.scrollTo(0, 0);
+            }} />}
           {store.view === "requests" ? <Requests /> : null}
           {store.view === "discover" ? <DeepDive /> : null}
           {store.view === "browse" ? <PublicBrowse /> : null}

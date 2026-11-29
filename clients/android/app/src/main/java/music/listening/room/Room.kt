@@ -22,6 +22,8 @@ class RoomUnreachable(tailscale: Boolean, cause: IOException) : IOException(
     else "Room unreachable. Check your network and try again.", cause)
 class CatalogLoading : IOException("Catalog is still loading. Try again in a moment.")
 
+internal class RoomHttpError(val code: Int, message: String) : IOException(message)
+
 private class Reply(val status: Int, val cookie: String?, val text: String)
 
 internal class Room(val origin: String, val id: String, private val token: String, val network: RoomNetwork,
@@ -199,7 +201,7 @@ internal class Room(val origin: String, val id: String, private val token: Strin
         if (reply.status == 401) throw PairingRequired()
         if (reply.status !in 200..299) {
             val reason = runCatching { JSONObject(reply.text).getString("error") }.getOrNull()
-            val failure = IOException(reason ?: "Room returned HTTP ${reply.status}.")
+            val failure = RoomHttpError(reply.status, reason ?: "Room returned HTTP ${reply.status}.")
             if (reply.status in setOf(502, 503, 504)) throw RoomUnreachable(network.tailscale, failure)
             throw failure
         }

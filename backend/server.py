@@ -2357,9 +2357,11 @@ class Handler(BaseHTTPRequestHandler):
 
             if kind == "artist-highlights":
                 result = music_profiles.highlights(identity, records, current.status_of, cover)
+            elif kind == "artist-catalog":
+                result = music_profiles.artist_catalog(identity, records, current.status_of)
             else:
                 history = None
-                if (context or kind) == "artist":
+                if (context or kind) in {"artist", "artist-page"}:
                     events = play_events if profile is None else profile
                     try:
                         history = current.linked_history(events.history())

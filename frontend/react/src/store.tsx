@@ -61,6 +61,7 @@ type RoomConnection = "connecting" | "catalog_loading" | "ready" | "unreachable"
 
 export type View =
   | "all"
+  | "artist"
   | "discover"
   | "browse"
   | "moods"
@@ -311,6 +312,7 @@ export class Store implements SliceHost {
   }
 
   shortcutsOpen = false;
+  artistPage: { id: number | string; title?: string; from: Exclude<View, "artist">; trigger: HTMLElement | null } | null = null;
   songInfoId: number | string | null = null;
   songInfoTrack: DiscoverTrack | null = null;
   songInfoMode: SongInfoMode = "details";
@@ -423,13 +425,13 @@ export class Store implements SliceHost {
     trigger?.focus?.();
   }
 
-  closeSongInfo() {
+  closeSongInfo(restoreFocus = true) {
     const trigger = this.songInfoReturnFocus;
     this.songInfoId = null;
     this.songInfoTrack = null;
     this.songInfoReturnFocus = null;
     this.bump();
-    if (trigger) requestAnimationFrame(() => trigger.focus({ preventScroll: true }));
+    if (restoreFocus && trigger) requestAnimationFrame(() => trigger.focus({ preventScroll: true }));
   }
 
   openLyrics(subject: LyricsSubject) {
@@ -504,7 +506,10 @@ export class Store implements SliceHost {
   saveDeviceName(name: string) { this.settingsSlice.saveDeviceName(name); }
 
   loadTracks(reset = false) { return this.browsingSlice.loadTracks(reset); }
-  setView(view: View, playlist = "all") { this.browsingSlice.setView(view, playlist); }
+  setView(view: Exclude<View, "artist">, playlist = "all") {
+    this.artistPage = null;
+    this.browsingSlice.setView(view, playlist);
+  }
   setFilter(filter: TrackFilter) { this.browsingSlice.setFilter(filter); }
   setGenres(genres: string[]) { this.browsingSlice.setGenres(genres); }
   setResultsTab(tab: "library" | "explore") { this.browsingSlice.setResultsTab(tab); }
@@ -541,6 +546,29 @@ export class Store implements SliceHost {
 
   setAnnouncementsOpen(open: boolean) {
     this.announcementsSlice.setAnnouncementsOpen(open);
+  }
+
+  openArtistPage(id: number | string, title?: string, trigger?: HTMLElement | null) {
+    const previous = this.view === "artist" ? this.artistPage : null;
+    const from = this.view === "artist" ? previous?.from ?? "all" : this.view;
+    this.artistPage = { id, title, from, trigger: previous?.trigger ?? this.songInfoReturnFocus ?? trigger ?? null };
+    this.view = "artist";
+    this.closeSongInfo(false);
+  }
+
+  closeArtistPage() {
+    const page = this.artistPage;
+    this.artistPage = null;
+    this.view = page?.from ?? "all";
+    this.bump();
+    requestAnimationFrame(() => {
+      const main = document.getElementById("room-main");
+      const origin = page?.trigger?.dataset.profileOrigin;
+      const restored = page?.trigger?.isConnected ? page.trigger : origin
+        ? main?.querySelector<HTMLElement>(`[data-profile-origin="${CSS.escape(origin)}"]`)
+        : null;
+      (restored ?? main)?.focus({ preventScroll: true });
+    });
   }
 
   openSongInfo(song: number | string | DiscoverTrack, mode: SongInfoMode = "details", returnFocus?: HTMLElement | null) {

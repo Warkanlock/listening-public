@@ -57,14 +57,15 @@ function TrackRow({ track }: { track: Track }) {
             className="track-title"
             type="button"
             title={`Song details for ${track.title}`}
-            onClick={() => store.openSongInfo(track.id)}
+            data-profile-origin={`song-${track.id}`}
+            onClick={event => store.openSongInfo(track.id, "details", event.currentTarget)}
           >
             {track.title}
           </button>
           <span className="song-byline">
             <button type="button" className="music-profile-byline" title={track.artist}
-              aria-label={`Open artist ${track.artist}`}
-              onClick={event => store.openSongInfo(track.id, "artist-profile", event.currentTarget)}>{track.artist}</button>
+              aria-label={`Open artist ${track.artist}`} data-profile-origin={`artist-${track.id}`}
+              onClick={event => store.openArtistPage(track.id, track.artist, event.currentTarget)}>{track.artist}</button>
             {track.album && <button type="button" className="music-profile-byline music-profile-mobile-album"
               aria-label={`Open album ${track.album}`}
               onClick={event => store.openSongInfo(track.id, "album-tracks", event.currentTarget)}>{track.album}</button>}

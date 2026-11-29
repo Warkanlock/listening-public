@@ -402,7 +402,7 @@ Pair on home Wi-Fi or on a private Tailscale or WireGuard network you manage. Se
 
 Listening stores the music collection, host settings, and account data on your server. It makes network requests for the features you use:
 
-- **MusicBrainz** provides recording metadata, search, and Song DNA. **ListenBrainz** provides related artists for weekly Deep Dive recommendations.
+- **MusicBrainz** provides recording metadata, search, Song DNA, and artist pages. Select an artist name in the library, player, or song details to see their background, discography, and recordings you can request. **ListenBrainz** provides artist rankings and related artists for weekly Deep Dive recommendations.
 - **LRCLIB** receives track names, artists, albums, and durations when you look up lyrics.
 - **Public catalogs** receive search or browse queries you submit. Private catalog sends queries to the Jellyfin server the owner configured.
 - **Radio** streams library songs from your room or connects to SomaFM. A saved YouTube mix opens a YouTube embed. If YouTube discovery is configured, the server sends Mood map discovery queries to the YouTube Data API. White and brown noise are generated on the device.
