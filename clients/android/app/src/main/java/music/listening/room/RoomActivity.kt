@@ -243,7 +243,7 @@ class RoomActivity : Activity() {
         show()
     }
 
-    internal fun openArtistProfile(target: String, playback: (String, JSONObject) -> Unit) {
+    internal fun openArtistProfile(target: String, playback: (String, JSONObject) -> Unit = ::send) {
         if (screen == Screen.ARTIST && artistPage?.target == target) return
         openSection(Screen.ARTIST, ArtistPage(target, playback))
     }
@@ -602,7 +602,7 @@ class RoomActivity : Activity() {
             Screen.SETTING -> settingsPage(target)
             Screen.ACTIVITIES -> activityMixes(target, scrollOffset)
             Screen.ARTIST -> artistPage?.let { page ->
-                ui.showMusicProfile(this, target, page.target, page.playback, page = content)
+                pageScroll = ui.showMusicProfile(this, target, page.target, page.playback, page = content, scrollOffset = scrollOffset)
             }
             Screen.CATALOGS -> load({ target.get("/api/discovery/sources") }) { sources ->
                 val browser = CatalogBrowser(this, ui, sources, { query, onCall, done ->

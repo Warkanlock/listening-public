@@ -34,10 +34,10 @@ export type Profile = {
 
 type PlayRef = number | string;
 
-function requestFor(track: Track, requests: RequestRow[]) {
+function requestFor(track: Track, requests: RequestRow[], exactRecording = false) {
   return requests.find(item => track.track_id
     ? item.track_index === track.track_id ||
-      (item.status === "unavailable" && item.original_track_index === track.track_id)
+      (!exactRecording && item.status === "unavailable" && item.original_track_index === track.track_id)
     : !!track.musicbrainz_id && item.musicbrainz_id === track.musicbrainz_id) ?? track.request;
 }
 
@@ -49,13 +49,13 @@ function playableRef(track: Track, row?: RequestRow | null): PlayRef | undefined
 
 const numberFormat = new Intl.NumberFormat();
 
-function ProfileTrack({ track, albumQueue, rank, fromCatalog }: {
-  track: Track; albumQueue: PlayRef[]; rank?: number; fromCatalog?: boolean;
+function ProfileTrack({ track, albumQueue, rank, fromCatalog, exactRecording = fromCatalog }: {
+  track: Track; albumQueue: PlayRef[]; rank?: number; fromCatalog?: boolean; exactRecording?: boolean;
 }) {
   const store = useStore();
   const [submitted, setSubmitted] = useState<RequestRow | null>(null);
   const [pending, setPending] = useState(false);
-  const row = requestFor(track, store.requestRows) ?? submitted;
+  const row = requestFor(track, store.requestRows, exactRecording) ?? submitted;
   const reference = playableRef(track, row);
   const ready = reference !== undefined;
   const busy = !!row && BUSY_STATUSES.includes(row.status);
@@ -81,9 +81,10 @@ function ProfileTrack({ track, albumQueue, rank, fromCatalog }: {
         else if (row) await store.sendSession("play_request", { request_id: row.id });
         return;
       }
-      setSubmitted(await store.createSongRequest(track.track_id ? { track_id: track.track_id } : {
+      setSubmitted(await store.createSongRequest(track.track_id ? { track_id: track.track_id, exact_recording: exactRecording } : {
         title: track.title, artist: track.artist, album: track.album,
         duration: track.duration, musicbrainz_id: track.musicbrainz_id, version: track.version,
+        exact_recording: exactRecording,
       }));
     } finally {
       setPending(false);
@@ -304,7 +305,8 @@ function ArtistOverview({ profile, open }: { profile: Profile; open: (target: Ta
         </header>
         {visibleTracks.length > 0 ? <ol className="music-profile-tracks" id={`${id}-song-list`}>
           {(showSongs ? visibleTracks : visibleTracks.slice(0, 5)).map((track, index) => <ProfileTrack
-            key={`${track.musicbrainz_id || track.track_id}:${index}`} track={track} albumQueue={[]} rank={index + 1} />)}
+            key={`${track.musicbrainz_id || track.track_id}:${index}`} track={track}
+            albumQueue={[]} rank={index + 1} exactRecording />)}
         </ol> : profile.identity && highlights === null
           ? <><LoadingStatus>Loading popular songs…</LoadingStatus><ProfileTrackPlaceholders ranked /></>
           : <p className="artist-profile-note">No songs are listed for this artist yet.</p>}

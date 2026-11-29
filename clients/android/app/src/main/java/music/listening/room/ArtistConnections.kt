@@ -228,6 +228,12 @@ private class ArtistConnectionsDialog(
                     if (credits.branches.isEmpty()) {
                         section(label("MusicBrainz has no additional connections for this credit.", color = secondary), gap = 8)
                     }
+                    if (root.target.kind == "artist" && activity is RoomActivity) {
+                        section(button("Open artist page") {
+                            dialog.dismiss()
+                            activity.openArtistProfile("artist/${root.target.id}")
+                        }, gap = 4)
+                    }
                     addView(button("MusicBrainz") { openSource(root) }.apply {
                         setCompoundDrawables(null, null, controlMark(Mark.EXTERNAL, 16, accentInk), null)
                         compoundDrawablePadding = dp(6)

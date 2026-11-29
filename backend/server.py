@@ -198,8 +198,8 @@ def download_activity():
         for item in outcomes if (row := rows[item["id"]]).get("audio") or row["status"] in {"not_found", "rejected", "error"}]}
 
 
-def playable_request_picks(store, picks):
-    rows = store.for_picks(picks, include_audio_path=True)
+def playable_request_picks(store, picks, *, exact_recording=False):
+    rows = store.for_picks(picks, include_audio_path=True, exact_recording=exact_recording)
     for row in recent_requests(list(rows.values()), check_audio=True):
         row.pop("audio_path", None)
     return rows
@@ -2371,12 +2371,15 @@ class Handler(BaseHTTPRequestHandler):
             if profile is None:
                 requests = requests_store()
                 linked = requests.by_track()
-                picks = playable_request_picks(requests, [("", "", track["musicbrainz_id"]) for track in result["tracks"]
-                                            if track["musicbrainz_id"] and not track.get("track_id")])
+                candidates = [("", "", track["musicbrainz_id"]) for track in result["tracks"]
+                              if track["musicbrainz_id"] and not track.get("track_id")]
+                exact_recording = (context or kind) in {"artist-page", "artist-catalog", "artist-highlights"}
+                picks = playable_request_picks(requests, candidates, exact_recording=exact_recording)
                 for track in result["tracks"]:
                     if track_id := track.get("track_id"):
                         request = linked.get(track_id)
-                        if not track.get("ready") and request and request["status"] in ("not_found", "unavailable"):
+                        if (not track.get("ready") and request and request["status"] in ("not_found", "unavailable")
+                                and (not exact_recording or request["track_index"] == track_id)):
                             track["copy_status"] = request["status"]
                             if retry := mp3_retry(request):
                                 track["mp3_retry"] = retry
@@ -4048,6 +4051,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.error_json(str(error)[:300])
         index = body.get("track_id")
         recording_id = body.get("musicbrainz_id", "")
+        exact_recording = body.get("exact_recording") is True
+        if exact_recording and index is None and not valid_id(recording_id):
+            return self.error_json("Choose a MusicBrainz recording.")
         version = performance = ""
         if index is not None:
             if catalog.active_record_at(index) is None:
@@ -4093,7 +4099,8 @@ class Handler(BaseHTTPRequestHandler):
                     start_worker("requests", force=True)
             return self.json_response(row)
         row, created = requests_store().create_or_find(
-            index, artist, title, album, length, search_title, individual=True, musicbrainz_id=recording_id, version=version, performance=performance)
+            index, artist, title, album, length, search_title, individual=True, musicbrainz_id=recording_id,
+            version=version, performance=performance, exact_recording=exact_recording)
         if row["status"] == "downloaded":
             recent_requests([row], check_audio=True)
         return self.json_response(row, HTTPStatus.CREATED if created else HTTPStatus.OK)

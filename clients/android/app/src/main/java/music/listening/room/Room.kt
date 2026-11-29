@@ -227,7 +227,10 @@ internal class Room(val origin: String, val id: String, private val token: Strin
         .put("artist", item.getString("creator")).put("title", item.getString("title"))
         .put("album", item.optString("album")).put("musicbrainz_id", item.opt("musicbrainz_id"))
         .put("apple_id", item.opt("apple_id")).put("duration_ms", item.opt("duration_ms")))
-    fun requestCatalogCopy(id: Int) = request("/api/requests", JSONObject().put("track_id", id))
+    fun requestCatalogCopy(id: Int, exactRecording: Boolean = false) =
+        request("/api/requests", JSONObject().put("track_id", id).apply {
+            if (exactRecording) put("exact_recording", true)
+        })
     fun addPlaylistSong(song: JSONObject) = request("/api/playlists/add-song", song, output = id)
     fun metadata(path: String, onCall: (Call) -> Unit) = request(path, onCall = onCall)
     fun extensionHealth(onCall: (Call) -> Unit) = request("/api/extensions/health", JSONObject(), onCall = onCall)
@@ -249,14 +252,16 @@ internal class Room(val origin: String, val id: String, private val token: Strin
             }
         }
     }
-    fun requestCopy(item: JSONObject, replacing: JSONObject? = null) = request("/api/requests", JSONObject().apply {
-        for (key in listOf("artist", "title", "album", "musicbrainz_id", "duration", "version", "performance"))
-            if (item.has(key)) put(key, item.get(key))
-        if (replacing != null) {
-            put("request_id", replacing.getLong("id"))
-            put("format_revision", replacing.getLong("format_revision"))
-        }
-    })
+    fun requestCopy(item: JSONObject, replacing: JSONObject? = null, exactRecording: Boolean = false) =
+        request("/api/requests", JSONObject().apply {
+            for (key in listOf("artist", "title", "album", "musicbrainz_id", "duration", "version", "performance"))
+                if (item.has(key)) put(key, item.get(key))
+            if (exactRecording) put("exact_recording", true)
+            if (replacing != null) {
+                put("request_id", replacing.getLong("id"))
+                put("format_revision", replacing.getLong("format_revision"))
+            }
+        })
     fun requestById(id: Long): JSONObject? {
         val rows = get("/api/requests?id=$id").getJSONArray("requests")
         return (0 until rows.length()).asSequence().map(rows::getJSONObject).firstOrNull { it.optLong("id") == id }

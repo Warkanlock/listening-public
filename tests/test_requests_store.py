@@ -413,13 +413,44 @@ class FormatSelectionTests(StoreTestCase):
         self.assertEqual([item["id"] for item in self.store.recent()], [request_id])
         original = ("Artist", "Song", original_id)
         self.assertEqual(self.store.for_picks([original])[original]["id"], request_id)
+        replacement = ("Artist", "Song", updated["musicbrainz_id"])
+        self.assertEqual(set(self.store.for_picks([original, replacement], exact_recording=True)), {replacement})
         existing, created = self.store.create_or_find(
             None, "Artist", "Song", "Album", 200, "Song", individual=True, musicbrainz_id=original_id)
         self.assertEqual((existing["id"], created), (request_id, False))
+        exact, created = self.store.create_or_find(
+            None, "Artist", "Song", "Album", 200, "Song", individual=True, musicbrainz_id=original_id,
+            exact_recording=True)
+        self.assertTrue(created)
+        self.assertNotEqual(exact["id"], request_id)
+        repeated, created = self.store.create_or_find(
+            None, "Artist", "Song", "Album", 200, "Song", individual=True, musicbrainz_id=original_id,
+            exact_recording=True)
+        self.assertEqual((repeated["id"], created), (exact["id"], False))
+        self.store.confirm_format(exact["id"], "any_lossy", exact["format_revision"])
+        self.store.finish(exact["id"], "not_found", "No copy found", "")
+        self.assertTrue(self.store.retry(exact["id"]))
+        self.assertEqual(self.store.get(request_id)["status"], "queued")
         with self.assertRaises(ValueError):
             self.store.confirm_format(request_id, "any_lossy", revision, matches[0]["key"])
         with self.assertRaises(ValueError):
             self.store.retry(request_id, revision=revision)
+
+    def test_exact_indexed_intake_keeps_original_track_separate_from_its_alternate(self):
+        request, _ = self.store.create_or_find(
+            7, "Artist", "Song", "Album", 200, "Song", individual=True)
+        replacement, _ = self.store.replace_recording(
+            request["id"], request["format_revision"], "Artist", "Song", "Live album", 205, "Song Live",
+            musicbrainz_id="00000000-0000-4000-8000-000000000010", version="Live", performance="")
+        self.assertEqual(replacement["original_track_index"], 7)
+        ordinary, created = self.store.create_or_find(
+            7, "Artist", "Song", "Album", 200, "Song", individual=True)
+        self.assertEqual((ordinary["id"], created), (replacement["id"], False))
+        exact, created = self.store.create_or_find(
+            7, "Artist", "Song", "Album", 200, "Song", individual=True, exact_recording=True)
+        self.assertTrue(created)
+        self.assertEqual(exact["track_index"], 7)
+        self.assertNotEqual(exact["id"], replacement["id"])
 
     def test_copy_choice_survives_a_concurrent_browse_and_retries_in_place(self):
         row, _ = self.create()

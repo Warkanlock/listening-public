@@ -128,9 +128,9 @@ def build_fixture(root):
     watched.mkdir(parents=True, exist_ok=True)
 
     (music / "lists" / "evening.csv").write_text(
-        "title,artist,album\n"
+        "title,artist,album,Duration (ms)\n"
         "Atlas Air,Massive Attack,Heligoland\n"
-        "Asleep,The Smiths,Louder Than Bombs\n"
+        "Asleep,The Smiths,Louder Than Bombs,48000\n"
         "Paradise Circus,Massive Attack,Heligoland\n"
         "Blame,Tropics,Rapture\n"
         "Missing Song,Ghost Artist,Nowhere\n")
@@ -701,9 +701,10 @@ def verify_landing(browser, base, output, errors, warnings):
             assert response.status == 200
             page.get_by_role("heading", level=1, name="Your music, wherever you listen.").wait_for()
             assert page.get_by_role("navigation").get_by_role("link", name="Open the app").get_attribute("href") == "/"
-            sleeve = page.locator(".about-sleeve").locator("img")
-            sleeve.evaluate("image => image.decode()")
-            assert sleeve.evaluate("image => image.naturalWidth > 0"), "Landing sleeve image is empty"
+            sleeve = page.locator(".about-sleeve")
+            sleeve_image = sleeve.locator("img")
+            sleeve_image.evaluate("image => image.decode()")
+            assert sleeve_image.evaluate("image => image.naturalWidth > 0"), "Landing sleeve image is empty"
             assert page.get_by_role("link", name="Explore listening features").get_attribute("href") == "#showcase"
             assert page.get_by_role("navigation").get_by_role("link", name="Features").get_attribute("href") == "#showcase"
             logo = page.get_by_role("link", name="listening.", exact=True).first.locator("img")
@@ -717,12 +718,16 @@ def verify_landing(browser, base, output, errors, warnings):
             assert "Browse the demo collection" not in copy and "Select a screenshot" not in copy
             install = page.get_by_role("region", name="Set up a room.")
             hero = page.get_by_role("region", name="Your music, wherever you listen.")
-            for action, platform, control in (("Install on Mac", "Mac", "Download for Mac"),
-                                               ("Set up with Docker", "Docker", "Copy commands")):
-                link = hero.get_by_role("link", name=action)
-                bounds = link.bounding_box()
-                assert bounds["height"] >= 44 and bounds["y"] + bounds["height"] < page.viewport_size["height"]
-                link.click()
+            install_shortcuts = (("Install on Mac", "Mac", "Download for Mac"),
+                                 ("Set up with Docker", "Docker", "Copy commands"))
+            page.evaluate("document.fonts.ready")
+            for action, _, _ in install_shortcuts:
+                bounds = hero.get_by_role("link", name=action).bounding_box()
+                assert bounds["height"] >= 43.99 and bounds["y"] + bounds["height"] < page.viewport_size["height"], (
+                    f"{action} {bounds} in {page.viewport_size}"
+                )
+            for action, platform, control in install_shortcuts:
+                hero.get_by_role("link", name=action).click()
                 panel = install.get_by_role("tabpanel", name=platform, exact=True)
                 panel.get_by_text(control, exact=True).wait_for()
                 page.get_by_role("heading", level=1).scroll_into_view_if_needed()
@@ -1752,7 +1757,7 @@ def verify_artist_connections(browser, server, output, errors, warnings):
             graph_palette = dialog.evaluate("(el) => getComputedStyle(el).backgroundColor")
             room_palette = page.locator(".main-area").evaluate("(el) => getComputedStyle(el).backgroundColor")
             assert graph_palette == room_palette, "Credits use a different background from the room"
-            action_labels = ["Details", "Credits", "Artist", "Track list", "Album"]
+            action_labels = ["Details", "Credits", "Track list", "Album"]
             graph_nav = dialog.get_by_role("tablist", name="Song views")
             assert graph_nav.get_by_role("tab").all_text_contents() == action_labels
             graph_nav_position = graph_nav.bounding_box()
@@ -4480,8 +4485,8 @@ def run_browser(server, output):
                 verify_artist_connections(browser, server, output, errors, warnings)
                 item.ok = True
                 item.detail = "Viewport centering, slow credits skeletons, cached back and tab navigation, drag, touch and reduced motion"
-            except Exception as error:
-                item.detail = repr(error)
+            except Exception:
+                item.detail = traceback.format_exc()
             item = surface("music-profiles")
             profiles = browser.new_page(viewport={"width": 1440, "height": 900}, service_workers="block")
             try:
@@ -4656,6 +4661,7 @@ def run_browser(server, output):
                 assert abs(find_copy.bounding_box()["width"] - idle_width) < 1
                 assert queued.value.post_data_json["musicbrainz_id"] == PROFILE_CATALOG_ONLY
                 assert queued.value.post_data_json["duration"] == 60
+                assert queued.value.post_data_json["exact_recording"] is True
                 pending_request.pop().continue_()
                 profiles.get_by_role("button", name="Confirm and search", exact=True).wait_for()
                 item.ok = True

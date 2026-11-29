@@ -230,7 +230,7 @@ export type CopyMatch = {
   failure?: string;
 };
 export type Mp3Retry = { id: number; format_revision: number };
-export type RequestSong = { track_id: number } | { artist: string; title: string; musicbrainz_id?: string; version?: string; performance?: string; album?: string; duration?: number };
+export type RequestSong = { track_id: number; exact_recording?: boolean } | { artist: string; title: string; musicbrainz_id?: string; version?: string; performance?: string; album?: string; duration?: number; exact_recording?: boolean };
 
 export interface RequestRow {
   request_state?: RequestState;

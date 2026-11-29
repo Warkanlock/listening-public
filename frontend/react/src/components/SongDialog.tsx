@@ -112,7 +112,6 @@ export function SongDialog() {
   const album = data?.album || known?.album;
   const artistName = data?.artist || known?.artist;
   const publicArtistId = known && "artist_id" in known ? known.artist_id : undefined;
-  const profileArtistId = canOpenMusicProfile(id) ? id : publicArtistId;
   const artist = artistName || (profiling ? "" : "Please wait");
   const subject: ArtworkSubject = {
     title,
@@ -412,9 +411,9 @@ export function SongDialog() {
           )}
           <div className="song-dialog-identity">
             <DialogTitle className="song-dialog-title">{title}</DialogTitle>
-            <p className="song-dialog-artist">{artistName && profileArtistId
+            <p className="song-dialog-artist">{artistName && hasMusicProfile
               ? <button type="button" className="music-profile-byline" aria-label={`Open artist ${artistName}`}
-                  onClick={() => store.openArtistPage(profileArtistId, artistName)}>{artistName}</button>
+                  onClick={() => store.openArtistPage(id, artistName)}>{artistName}</button>
               : artist}</p>
           </div>
           {numeric && (data || known) && (

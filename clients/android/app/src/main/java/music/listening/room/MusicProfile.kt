@@ -22,11 +22,12 @@ private fun playableProfileRef(track: JSONObject): Any? {
 
 internal fun RoomUi.showMusicProfile(
     activity: Activity, room: Room, target: String,
-    playback: (String, JSONObject) -> Unit, page: LinearLayout? = null, previous: (() -> Unit)? = null,
-) {
+    playback: (String, JSONObject) -> Unit, page: LinearLayout? = null,
+    scrollOffset: Int? = null, previous: (() -> Unit)? = null,
+): ScrollView? {
     if (page == null && target.startsWith("artist/") && activity is RoomActivity) {
         activity.openArtistProfile(target, playback)
-        return
+        return null
     }
     val style = SongDetailsStyle(this)
     val content = style.column()
@@ -61,15 +62,18 @@ internal fun RoomUi.showMusicProfile(
         }
     }
 
-    fun requestCopy(track: JSONObject, action: View, recording: LinearLayout) {
+    fun requestCopy(track: JSONObject, action: View, recording: LinearLayout, exactRecording: Boolean) {
         if (pending != null) return
         action.isEnabled = false
         val indicator = style.progress("Preparing request…")
         recording.addView(indicator)
         load({
             val id = track.optInt("track_id")
-            if (id > 0) room.requestCatalogCopy(id)
-            else room.pickRequest(track) ?: room.requestCopy(track)
+            when {
+                id > 0 -> room.requestCatalogCopy(id, exactRecording)
+                exactRecording -> room.requestCopy(track, exactRecording = true)
+                else -> room.pickRequest(track) ?: room.requestCopy(track)
+            }
         }) { outcome ->
             action.isEnabled = true
             recording.removeView(indicator)
@@ -112,7 +116,7 @@ internal fun RoomUi.showMusicProfile(
                 .filter(String::isNotBlank).joinToString(" · ")
             destination.addView(style.link(title, detail) {
                 dialog?.dismiss()
-                val back = if (dialog == null || kind == "artist") null else {
+                val back: (() -> Unit)? = if (dialog == null || kind == "artist") null else {
                     { showMusicProfile(activity, room, target, playback, previous = previous) }
                 }
                 showMusicProfile(activity, room, "$kind/$id", playback, previous = back)
@@ -121,7 +125,7 @@ internal fun RoomUi.showMusicProfile(
     }
 
     fun showTracks(destination: LinearLayout, section: String, tracks: JSONArray,
-                   albumRefs: List<Any>? = null, fromCatalog: Boolean = false) {
+                   albumRefs: List<Any>? = null, fromCatalog: Boolean = false, exactRecording: Boolean = fromCatalog) {
         if (tracks.length() > 0) destination.section(heading(section, 19f), gap = 4)
         for (index in 0 until tracks.length()) {
             val track = tracks.getJSONObject(index)
@@ -170,12 +174,19 @@ internal fun RoomUi.showMusicProfile(
                     }
                 })
                 else if (canRequest && copyStatus != "unavailable") addView(button("Find a copy") {}.apply {
-                    setOnClickListener { requestCopy(track, it, recording) }
+                    setOnClickListener { requestCopy(track, it, recording, exactRecording) }
                 })
             })
             destination.addView(recording)
             destination.addView(line())
         }
+    }
+
+    var restoreScroll = scrollOffset
+    fun restorePosition() {
+        val offset = restoreScroll ?: return
+        restoreScroll = null
+        scroll.post { scroll.scrollTo(0, offset) }
     }
 
     fun fetchCatalog(identity: String, destination: LinearLayout) {
@@ -205,6 +216,7 @@ internal fun RoomUi.showMusicProfile(
                     showTracks(destination, "More songs from MusicBrainz", missing, fromCatalog = true)
                     showRelated(destination, "Discography", catalog.optJSONArray("releases"), "release-group", "id")
                 }
+                restorePosition()
             }
         }
     }
@@ -232,7 +244,8 @@ internal fun RoomUi.showMusicProfile(
             playback("play_album", JSONObject().put("track_ids", JSONArray(ready)))
         })
 
-        showTracks(content, if (album) "Track list" else "Songs in your library", tracks, ready.takeIf { album })
+        showTracks(content, if (album) "Track list" else "Songs in your library", tracks,
+            ready.takeIf { album }, exactRecording = !album)
         showRelated(content, "Discography", profile.optJSONArray("releases"), "release-group", "id")
         if (album && profile.optString("artist_id").isNotBlank()) {
             content.section(style.link("Open artist", profile.optString("artist")) {
@@ -247,8 +260,10 @@ internal fun RoomUi.showMusicProfile(
             val catalog = column()
             content.addView(catalog)
             fetchCatalog(identity, catalog)
-        } else if (tracks.length() == 0 && (profile.optJSONArray("releases")?.length() ?: 0) == 0) {
-            content.section(label("No tracks are listed yet."))
+        } else {
+            if (tracks.length() == 0 && (profile.optJSONArray("releases")?.length() ?: 0) == 0)
+                content.section(label("No tracks are listed yet."))
+            restorePosition()
         }
     }
 
@@ -277,4 +292,5 @@ internal fun RoomUi.showMusicProfile(
     if (page != null) page.addView(scroll, LinearLayout.LayoutParams(-1, -1))
     else dialog?.show()
     fetch()
+    return scroll
 }

@@ -251,13 +251,14 @@ class RequestsStore:
             return cursor.lastrowid
         return self._run(work)
 
-    def create_or_find(self, index, artist, title, album, length, search_title, *, individual, musicbrainz_id="", version="", performance=""):
+    def create_or_find(self, index, artist, title, album, length, search_title, *,
+                       individual, musicbrainz_id="", version="", performance="", exact_recording=False):
         """Serialize lookup and insert across HTTP handlers, including batch intake."""
         def work(conn):
             conn.execute("BEGIN IMMEDIATE")
             return self._create_or_find(conn, index, artist, title, album, length, search_title,
                                         individual=individual, musicbrainz_id=musicbrainz_id,
-                                        version=version, performance=performance)
+                                        version=version, performance=performance, exact_recording=exact_recording)
         return self._run(work)
 
     def queue_tracks(self, tracks):
@@ -273,11 +274,11 @@ class RequestsStore:
         return self._run(work)
 
     def _create_or_find(self, conn, index, artist, title, album, length, search_title, *,
-                        individual, musicbrainz_id="", version="", performance=""):
-        row = self._active(conn, index, artist, title, musicbrainz_id)
+                        individual, musicbrainz_id="", version="", performance="", exact_recording=False):
+        row = self._active(conn, index, artist, title, musicbrainz_id, exact_recording=exact_recording)
         if row:
             return decode_request_row(row), False
-        previous = self._latest(conn, index, artist, title, musicbrainz_id)
+        previous = self._latest(conn, index, artist, title, musicbrainz_id, exact_recording=exact_recording)
         if previous:
             if individual or previous["status"] == "unavailable":
                 return decode_request_row(previous), False
@@ -407,7 +408,8 @@ class RequestsStore:
         if row is None:
             raise ValueError("Unknown song request")
         if row["status"] in (*FAILED_SEARCHES, "unavailable"):
-            other = self._active(conn, row["track_index"], row["artist"], row["title"], row["musicbrainz_id"])
+            other = self._active(conn, row["track_index"], row["artist"], row["title"], row["musicbrainz_id"],
+                                 exact_recording=True)
             if other and other["id"] != request_id:
                 raise ValueError("Another request already exists for this song. Open it in Requests.")
         return row
@@ -694,7 +696,8 @@ class RequestsStore:
             row = self._lock_request(conn, request_id)
             if row["status"] != "downloaded" or row["format_revision"] != revision or row["audio_path"] != audio_path:
                 return False
-            if self._active(conn, row["track_index"], row["artist"], row["title"], row["musicbrainz_id"], excluding=request_id):
+            if self._active(conn, row["track_index"], row["artist"], row["title"], row["musicbrainz_id"],
+                            excluding=request_id, exact_recording=True):
                 raise ValueError("Another request already exists for this song. Open it in Requests.")
             return self._queue_retry(conn, request_id, row["search_title"], missing=True)
         return self._run(work)
@@ -796,14 +799,17 @@ class RequestsStore:
         return self._run(work)
 
     @staticmethod
-    def _latest(conn, index, artist, title, musicbrainz_id, *, include_completed_origin=False):
+    def _latest(conn, index, artist, title, musicbrainz_id, *, include_completed_origin=False, exact_recording=False):
         if index is not None:
-            condition = ("(track_index=? OR (original_track_index=? AND status!='downloaded')) "
-                         "AND NOT (replace_copy=1 AND status='unavailable')")
-            params = (index, index)
+            if exact_recording:
+                condition, params = "track_index=?", (index,)
+            else:
+                condition, params = "(track_index=? OR (original_track_index=? AND status!='downloaded'))", (index, index)
+            condition += " AND NOT (replace_copy=1 AND status='unavailable')"
         else:
             condition, params = RequestsStore._pick_condition(
-                artist, title, musicbrainz_id, include_completed_origin=include_completed_origin)
+                artist, title, musicbrainz_id, include_completed_origin=include_completed_origin,
+                exact_recording=exact_recording)
         return conn.execute(f"SELECT * FROM requests WHERE {condition} ORDER BY id DESC LIMIT 1", params).fetchone()
 
     @staticmethod
@@ -814,14 +820,15 @@ class RequestsStore:
                 (*statuses, COPY_REVIEW_MESSAGE))
 
     @staticmethod
-    def _active(conn, index, artist="", title="", musicbrainz_id="", *, excluding=None):
+    def _active(conn, index, artist="", title="", musicbrainz_id="", *, excluding=None, exact_recording=False):
         statuses = ACTIVE_STATUSES
         if index is None:
-            condition, params = RequestsStore._pick_condition(artist, title, musicbrainz_id)
+            condition, params = RequestsStore._pick_condition(artist, title, musicbrainz_id, exact_recording=exact_recording)
             statuses = (*statuses, "downloaded")
+        elif exact_recording:
+            condition, params = "track_index=?", (index,)
         else:
-            condition = "(track_index=? OR original_track_index=?)"
-            params = (index, index)
+            condition, params = "(track_index=? OR original_track_index=?)", (index, index)
         active, values = RequestsStore._active_filter(statuses)
         return conn.execute(
             f"SELECT * FROM requests WHERE {condition} AND {active} AND id IS NOT ? ORDER BY id DESC LIMIT 1",
@@ -848,7 +855,9 @@ class RequestsStore:
         return decode_request_row(row) if row else None
 
     @staticmethod
-    def _pick_condition(artist, title, musicbrainz_id="", *, include_completed_origin=False):
+    def _pick_condition(artist, title, musicbrainz_id="", *, include_completed_origin=False, exact_recording=False):
+        if exact_recording and musicbrainz_id:
+            return "track_index IS NULL AND musicbrainz_id=?", (musicbrainz_id,)
         origin_status = "" if include_completed_origin else " AND status!='downloaded'"
         if musicbrainz_id:
             return (f"track_index IS NULL AND (musicbrainz_id=? OR (original_recording_id=?{origin_status}))",
@@ -856,14 +865,15 @@ class RequestsStore:
         return ("track_index IS NULL AND ((musicbrainz_id='' AND artist=? AND title=?) "
                 f"OR (original_artist=? AND original_title=?{origin_status}))", (artist, title, artist, title))
 
-    def for_picks(self, picks, *, include_audio_path=False):
+    def for_picks(self, picks, *, include_audio_path=False, exact_recording=False):
         """Latest custom request per pick, independent of the recent feed."""
         if not picks:
             return {}
         def work(conn):
             rows = {}
             for pick in picks:
-                condition, params = self._pick_condition(*pick, include_completed_origin=True)
+                condition, params = self._pick_condition(
+                    *pick, include_completed_origin=True, exact_recording=exact_recording)
                 row = conn.execute(
                     "SELECT id, artist, title, status, phase, download_percent, retry_at, message, requested_format, selected_copy_key, "
                     "format_revision, aac_revision, broad_revision, "
