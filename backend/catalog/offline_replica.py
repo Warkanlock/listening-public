@@ -100,6 +100,61 @@ def manifest(entries, following, library, store):
     return {"tracks": tracks, "next": following}
 
 
+def identity_index(catalog, requests, library, store=None):
+    """Every replica identity mapped to its play-event row shape.
+
+    The inverse of the identities catalog_page and manifest hand
+    out: a phone reports the listens it heard offline against those
+    identities (ADR 0017), and the room resolves each one back to
+    the catalog index and stable record key, or the custom request
+    id, that the play_events table is keyed by. Custom identities
+    are content digests, rebuilt exactly the way manifest builds
+    them, including its original-hash rules.
+    """
+    index = {}
+    for position in range(1, len(catalog.records) + 1):
+        record = catalog.active_record_at(position)
+        if not record:
+            continue
+        key = record["key"]
+        identity = ("phone:" + key[len(PHONE_PREFIX):] if key.startswith(PHONE_PREFIX)
+                    else "track:" + hashlib.sha256(key.encode()).hexdigest())
+        index[identity] = {"ref": str(position), "track_index": position,
+                           "record_key": key, "request_id": None,
+                           "duration": record.get("length") or 0}
+    after = 0
+    while True:
+        rows = requests.replica_customs(after, PAGE_SIZE + 1)
+        page = rows[:PAGE_SIZE]
+        blobs = store.original_formats([blob_key(row["audio_path"]) for row in page
+                                        if is_blob_ref(row["audio_path"])]) if store else {}
+        for row in page:
+            original = ""
+            path = row["audio_path"]
+            if is_blob_ref(path):
+                if blob_key(path) in blobs:
+                    original = blob_key(path)
+            else:
+                local = resolve_stored(path, library)
+                if local:
+                    try:
+                        stat = local.stat()
+                        original = _file_hash(local, (stat.st_dev, stat.st_ino,
+                                                       stat.st_size, stat.st_ctime_ns))
+                    except OSError:
+                        pass
+            digest = hashlib.sha256()
+            for field in (row["artist"], row["title"], original):
+                digest.update(field.encode() + b"\0")
+            index["request:" + digest.hexdigest()] = {
+                "ref": f"custom-{row['id']}", "track_index": None,
+                "record_key": None, "request_id": row["id"],
+                "duration": row["length"] or 0}
+        if len(rows) <= PAGE_SIZE:
+            return index
+        after = page[-1]["id"]
+
+
 def accept_original(path, expected, title, duration, store):
     if path.suffix not in AUDIO_FORMATS:
         raise ValueError("Unsupported audio format")

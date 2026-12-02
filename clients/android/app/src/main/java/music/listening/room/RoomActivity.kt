@@ -51,11 +51,23 @@ class RoomActivity : Activity() {
         val filter: String = "all",
         val query: String = "",
         val offset: Int = 0,
+        val mix: Boolean = false,
+        val recent: Boolean = false,
     )
 
     private lateinit var ui: RoomUi
     private val io = Executors.newSingleThreadExecutor()
     private val catalogIo = Executors.newSingleThreadExecutor()
+    // The presence heartbeat gets its own thread (ADR 0017): a hung load
+    // on the shared queue must not starve the signal that declares the
+    // room offline, or the one that brings it back.
+    private val presenceIo = Executors.newSingleThreadExecutor()
+    private val reachabilityListener: () -> Unit = {
+        handler.post {
+            if (active && !isDestroyed && room != null)
+                show(listPosition(), pageScroll?.scrollY, searchField?.text?.toString())
+        }
+    }
     private val handler = Handler(Looper.getMainLooper())
     private var active = false
     private var generation = 0
@@ -131,7 +143,8 @@ class RoomActivity : Activity() {
             if (library.enabled && !ReplicaSync.busy &&
                 (syncRoom != target.id || SystemClock.elapsedRealtime() >= syncAfter))
                 sync(target, library)
-            if (!library.local && !RoomPlayback.following) load({ target.heartbeat() }, fromPresence = true) {}
+            if (!library.local && !RoomPlayback.following)
+                load({ target.heartbeat() }, fromPresence = true, executor = presenceIo, offlineOk = true) {}
             if (!library.local) {
                 refreshPlaylist(target)
                 verifySavedRadio(target)
@@ -146,6 +159,9 @@ class RoomActivity : Activity() {
     private val refreshDiscover = object : Runnable {
         override fun run() {
             if (!active || screen !in setOf(Screen.DISCOVER, Screen.WEEKLY)) return
+            // While the room is unreachable the offline state stands; the
+            // reachability listener re-renders when it returns (ADR 0017).
+            if (RoomReachability.offline) return
             if ((ui.eInk || screen == Screen.WEEKLY) && !hasWindowFocus()) scheduleDiscoveryRefresh(8_000)
             else show(listPosition(), pageScroll?.scrollY)
         }
@@ -170,6 +186,7 @@ class RoomActivity : Activity() {
 
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
+        RoomReachability.attach(this)
         ui = RoomUi(this)
         room = if (pairOnly) null
             else Room.load(this, homeWifi = homeWifi)
@@ -187,6 +204,7 @@ class RoomActivity : Activity() {
             registerReceiver(playbackUpdates, IntentFilter(RoomPlayback.UPDATE))
         }
         if (pairOnly) return
+        RoomReachability.addListener(reachabilityListener)
         handler.post(presence)
         if (room != null && retry.visibility == View.VISIBLE) show()
         else if (room != null && screen in setOf(Screen.DISCOVER, Screen.WEEKLY, Screen.ACTIVITIES, Screen.DOWNLOADS, Screen.RADIO)) {
@@ -198,6 +216,7 @@ class RoomActivity : Activity() {
     override fun onStop() {
         active = false
         authorizedExternalRadio = null
+        RoomReachability.removeListener(reachabilityListener)
         handler.removeCallbacks(presence)
         handler.removeCallbacks(poll)
         handler.removeCallbacks(refreshDiscover)
@@ -211,6 +230,7 @@ class RoomActivity : Activity() {
         handler.removeCallbacksAndMessages(null)
         io.shutdownNow()
         catalogIo.shutdownNow()
+        presenceIo.shutdownNow()
         super.onDestroy()
     }
 
@@ -261,7 +281,12 @@ class RoomActivity : Activity() {
 
     private fun deviceFiles() = startActivity(Intent(this, CardActivity::class.java))
 
-    private fun campingMode() = startActivity(Intent(this, CardSaveActivity::class.java).putExtra(OPEN_CAMPING, true))
+    private fun campingMode() {
+        // A trip is planned with the room; the mixes already saved are
+        // played from Device files, which never needed one (ADR 0017).
+        if (RoomReachability.offline) return deviceFiles()
+        startActivity(Intent(this, CardSaveActivity::class.java).putExtra(OPEN_CAMPING, true))
+    }
 
     private fun openCollection(page: CatalogPage) {
         collectionPage = page
@@ -465,7 +490,7 @@ class RoomActivity : Activity() {
             .setPositiveButton(if (pending == null) "Pair again" else "Continue") { _, _ ->
                 val value = link.text.toString().trim()
                 if (value.isNotEmpty() || pending == null) {
-                    load({ Room.pair(this, value, library) }) { restoreAccess(library) }
+                    load({ Room.pair(this, value, library) }, offlineOk = true) { restoreAccess(library) }
                 } else {
                     load({ Room.finishRecovery(this, library) }) { replacement ->
                         stopService(Intent(this, RoomPlayback::class.java))
@@ -525,7 +550,8 @@ class RoomActivity : Activity() {
         val outer = ui.screen().apply { isFocusableInTouchMode = true }
         setContentView(outer)
         val target = room
-        val local = phone()?.local == true
+        val local = effectiveLocal()
+        val unreachable = target != null && RoomReachability.offline
         val parent = sectionTrail.lastOrNull()?.screen?.takeIf { target != null }
         val heading = when {
             target == null -> "Connect to a room"
@@ -590,9 +616,9 @@ class RoomActivity : Activity() {
             Screen.LISTEN -> listenHome(local, listPosition)
             Screen.LIBRARY -> libraryHome(local, listPosition)
             Screen.SEARCH, Screen.SONGS -> library(listPosition, searchDraft)
-            Screen.PLAYLISTS -> playlists(target, listPosition)
-            Screen.GENRES -> genres(target, listPosition)
-            Screen.MOODS -> moods(target, listPosition)
+            Screen.PLAYLISTS -> if (unreachable) offlineRoomState() else playlists(target, listPosition)
+            Screen.GENRES -> if (unreachable) offlineRoomState() else genres(target, listPosition)
+            Screen.MOODS -> if (unreachable) offlineRoomState() else moods(target, listPosition)
             Screen.SETTINGS -> placeIndex(RoomSetting.entries.map { page ->
                 Entry(page.title, page.detail, destination = true) {
                     setting = page
@@ -600,11 +626,11 @@ class RoomActivity : Activity() {
                 }
             }, listPosition)
             Screen.SETTING -> settingsPage(target)
-            Screen.ACTIVITIES -> activityMixes(target, scrollOffset)
-            Screen.ARTIST -> artistPage?.let { page ->
+            Screen.ACTIVITIES -> if (unreachable) offlineRoomState() else activityMixes(target, scrollOffset)
+            Screen.ARTIST -> if (unreachable) offlineRoomState() else artistPage?.let { page ->
                 pageScroll = ui.showMusicProfile(this, target, page.target, page.playback, page = content, scrollOffset = scrollOffset)
             }
-            Screen.CATALOGS -> load({ target.get("/api/discovery/sources") }) { sources ->
+            Screen.CATALOGS -> if (unreachable) offlineRoomState() else load({ target.get("/api/discovery/sources") }) { sources ->
                 val browser = CatalogBrowser(this, ui, sources, { query, onCall, done ->
                     load({ target.searchCatalog(query, onCall) }, failed = { done(Result.failure(it)) }, executor = catalogIo, reportErrors = false) {
                         done(Result.success(it))
@@ -617,29 +643,63 @@ class RoomActivity : Activity() {
                 catalogBrowser = browser
                 content.addView(browser, LinearLayout.LayoutParams(-1, 0, 1f))
             }
-            Screen.DISCOVER -> deepDive(target, listPosition)
-            Screen.WEEKLY -> weeklyDiscovery(target, scrollOffset)
-            Screen.DOWNLOADS -> downloads(target, scrollOffset)
-            Screen.RADIO -> radio(target, listPosition, searchDraft)
+            Screen.DISCOVER -> if (unreachable) offlineRoomState() else deepDive(target, listPosition)
+            Screen.WEEKLY -> if (unreachable) offlineRoomState() else weeklyDiscovery(target, scrollOffset)
+            Screen.DOWNLOADS -> if (unreachable) offlineRoomState() else downloads(target, scrollOffset)
+            Screen.RADIO -> if (unreachable) offlineRoomState() else radio(target, listPosition, searchDraft)
             Screen.INSIGHTS -> {
                 val panel = PlaybackInsights(this, ui)
                 insightsPanel = panel
                 content.addView(panel)
             }
             Screen.PLAYER -> {
-                val favorite = if (phone()?.local == true) null
+                val favorite = if (local) null
                     else { song: FavoriteSong, liked: Boolean, done: (Boolean?) -> Unit ->
                         saveFavorite(target, song, liked, done)
                     }
                 playerPanel = PlayerPanel(this, ui, target, ::sendTransport,
-                    addToPlaylist = if (phone()?.local == true) null else { item -> pickPlaylist(target, SongDraft.from(item, catalogTrack = true)) },
+                    addToPlaylist = if (local) null else { item -> pickPlaylist(target, SongDraft.from(item, catalogTrack = true)) },
                     saveFavorite = favorite, positionOpened = ::refreshPlayer) {
                     selectTab(Screen.LIBRARY)
                 }
                 content.addView(playerPanel, LinearLayout.LayoutParams(-1, -1))
             }
         }
+        if (unreachable && phone()?.local != true)
+            message("You’re offline. Playing from this phone.")
         if (active) refreshPlayer()
+    }
+
+    /** Manual phone mode, or the ADR 0017 failover while the room is unreachable. */
+    private fun effectiveLocal(): Boolean {
+        val library = phone() ?: return false
+        return library.local || (RoomReachability.offline && library.enabled)
+    }
+
+    /** The Offline mix showcase entry, shared by the offline homes (ADR 0017). */
+    private fun offlineMixEntry() = Entry("Offline mix", "Songs saved on this phone",
+        destination = true, leadingMark = Mark.DOWNLOAD) {
+        openCollection(CatalogPage("Offline mix", mix = true))
+    }
+
+    /** What a room-built screen shows while the room is unreachable (ADR 0017). */
+    private fun offlineRoomState() {
+        content.addView(ui.notice("You’re offline",
+            "This part of the room needs a connection. Music saved on this phone keeps playing.", null))
+        val entries = buildList {
+            val library = phone()
+            if (library?.enabled == true && library.mixAvailable()) add(offlineMixEntry())
+            if (library?.enabled == true)
+                add(Entry("Songs on this phone", destination = true,
+                    leadingMark = Mark.LIBRARY) { openCollection(CatalogPage()) })
+            add(Entry("Device files", destination = true, leadingMark = Mark.FOLDER, open = ::deviceFiles))
+            if (library?.enabled != true)
+                add(Entry("Get the offline library", "In Settings, turn on the offline library " +
+                    "to keep songs on this phone for moments like this.", destination = true) {
+                    selectTab(Screen.SETTINGS)
+                })
+        }
+        placeIndex(entries)
     }
 
     private fun saveFavorite(target: Room, song: FavoriteSong, liked: Boolean, done: (Boolean?) -> Unit) {
@@ -1119,8 +1179,37 @@ class RoomActivity : Activity() {
     private fun <T> load(job: () -> T, finished: () -> Unit = {},
                          failed: (Throwable) -> Unit = {}, fromPresence: Boolean = false,
                          reportErrors: Boolean = true, executor: java.util.concurrent.Executor = io,
+                         offlineOk: Boolean = false,
                          then: (T) -> Unit) {
         val myGeneration = generation
+        fun deliverFailure(error: Throwable) {
+            if (!reportErrors && error !is PairingRequired) {
+                failed(error)
+                return
+            }
+            presenceError = fromPresence
+            message(error.message ?: "Room unavailable. Try again.")
+            failed(error)
+            if (room != null) {
+                retry.text = if (error is PairingRequired) "Pair again" else "Retry"
+                retry.setOnClickListener {
+                    if (error is PairingRequired) pairAgain() else show()
+                }
+                retry.visibility = View.VISIBLE
+            }
+        }
+        // A room already known to be unreachable fails here, in the open,
+        // instead of queueing behind a dead connection (ADR 0017). The
+        // heartbeat and the pairing flows pass offlineOk: the heartbeat is
+        // how the room comes back, and pairing is how a new one is joined.
+        if (!offlineOk && room != null && RoomReachability.offline) {
+            runOnUiThread {
+                if (myGeneration != generation || isDestroyed) return@runOnUiThread
+                finished()
+                deliverFailure(RoomOffline())
+            }
+            return
+        }
         executor.execute {
             val value = runCatching(job)
             runOnUiThread {
@@ -1133,22 +1222,7 @@ class RoomActivity : Activity() {
                         message()
                     }
                     then(response)
-                }.onFailure { error ->
-                    if (!reportErrors && error !is PairingRequired) {
-                        failed(error)
-                        return@onFailure
-                    }
-                    presenceError = fromPresence
-                    message(error.message ?: "Room unavailable. Try again.")
-                    failed(error)
-                    if (room != null) {
-                        retry.text = if (error is PairingRequired) "Pair again" else "Retry"
-                        retry.setOnClickListener {
-                            if (error is PairingRequired) pairAgain() else show()
-                        }
-                        retry.visibility = View.VISIBLE
-                    }
-                }
+                }.onFailure { error -> deliverFailure(error) }
             }
         }
     }
@@ -1207,7 +1281,7 @@ class RoomActivity : Activity() {
             load({ Room.connect(this, value, homeWifi, server) }, {
                 connectButton.isEnabled = true
                 changeAddress?.isEnabled = true
-            }) { result ->
+            }, offlineOk = true) { result ->
                 when (result) {
                     is Room.Connection.NeedsInvitation -> {
                         message()
@@ -1246,10 +1320,11 @@ class RoomActivity : Activity() {
     }
 
     private fun listenHome(local: Boolean, position: Pair<Int, Int>?) {
-        val rows = if (local) listOf(
-            Entry("Songs on this phone", destination = true, leadingMark = Mark.LIBRARY) { openCollection(CatalogPage()) },
-            Entry("Device files", destination = true, leadingMark = Mark.FOLDER, open = ::deviceFiles)
-        ) else listOf(
+        val rows = if (local) buildList {
+            if (phone()?.mixAvailable() == true) add(offlineMixEntry())
+            add(Entry("Songs on this phone", destination = true, leadingMark = Mark.LIBRARY) { openCollection(CatalogPage()) })
+            add(Entry("Device files", destination = true, leadingMark = Mark.FOLDER, open = ::deviceFiles))
+        } else listOf(
             Entry("Find music"),
             shortcut(Screen.WEEKLY, "Your playlist for this week"),
             shortcut(Screen.DISCOVER, "Find related recordings"),
@@ -1266,12 +1341,19 @@ class RoomActivity : Activity() {
     private fun libraryHome(local: Boolean, position: Pair<Int, Int>?) {
         val rows = buildList {
             add(Entry("Collection"))
+            // The Offline mix is the showcase of the offline Library home (ADR 0017).
+            if (local && phone()?.mixAvailable() == true) add(offlineMixEntry())
             add(Entry("Songs", destination = true, leadingMark = Mark.LIBRARY) { openCollection(CatalogPage()) })
             if (!local) {
                 add(shortcut(Screen.PLAYLISTS))
                 add(Entry("Favorites", destination = true) { openCollection(CatalogPage("Favorites", filter = "favorites")) })
             }
             add(Entry("Downloads and offline"))
+            if (local) {
+                add(Entry("Recent on this phone", destination = true) {
+                    openCollection(CatalogPage("Recent on this phone", recent = true))
+                })
+            }
             if (!local) add(shortcut(Screen.DOWNLOADS, "Requests and recent copies"))
             add(Entry("Camping mode", "Save music for a trip", destination = true, open = ::campingMode))
             add(Entry("Device files", destination = true, leadingMark = Mark.FOLDER, open = ::deviceFiles))
@@ -1351,7 +1433,7 @@ class RoomActivity : Activity() {
         val playlist = page.playlist?.key ?: "all"
         val (query, offset) = page.query to page.offset
         val library = phone()
-        val local = library?.local == true
+        val local = effectiveLocal()
         val searching = screen == Screen.SEARCH
         page.playlist?.let { selected ->
             content.addView(ui.playlistHeader(selected,
@@ -1385,17 +1467,30 @@ class RoomActivity : Activity() {
         val params = (filters + facets).joinToString("&") { (k, v) -> "$k=${Room.encode(v)}" }
         load({
             if (local) {
-                val (total, rows) = requireNotNull(library).songs(query, offset)
-                JSONObject().put("total", total).put("tracks", JSONArray(rows))
+                val phoneLibrary = requireNotNull(library)
+                val special = when {
+                    page.mix -> phoneLibrary.offlineMix()
+                    page.recent -> phoneLibrary.recentListens()
+                    else -> null
+                }?.filter { track ->
+                    query.isBlank() ||
+                        "${track.optString("title")} ${track.optString("artist")} ${track.optString("album")}"
+                            .contains(query, ignoreCase = true)
+                }
+                if (special != null) JSONObject().put("total", special.size).put("tracks", JSONArray(special))
+                else {
+                    val (total, rows) = phoneLibrary.songs(query, offset)
+                    JSONObject().put("total", total).put("tracks", JSONArray(rows))
+                }
             } else {
                 target.requireCatalog()
                 target.get("/api/tracks?$params")
             }
-        }, reportErrors = !searching, failed = { error ->
+        }, reportErrors = !searching, offlineOk = local, failed = { error ->
             if (error is PairingRequired) feedback?.showMessage()
             else {
                 val detail = when (error) {
-                    is RoomUnreachable, is CatalogLoading -> error.message
+                    is RoomUnreachable, is CatalogLoading, is RoomOffline -> error.message
                     else -> "Try searching again."
                 }
                 feedback?.showMessage("Search unavailable", detail,
@@ -1470,7 +1565,7 @@ class RoomActivity : Activity() {
                 return@load
             } else if (count != null) content.addView(ui.label(count, 14f, ui.secondary))
             placeIndex(rows, listPosition)
-            if (total > 20 || offset > 0) {
+            if (!page.mix && !page.recent && (total > 20 || offset > 0)) {
                 val pages = ui.row()
                 pages.addView(ui.iconButton("Previous page", Mark.BACK) {
                     catalogPage = page.copy(offset = (offset - 20).coerceAtLeast(0))
@@ -1646,7 +1741,8 @@ class RoomActivity : Activity() {
                 if (pending.text != progress) pending.text = progress
                 pending.visibility = if (progress.isEmpty()) View.GONE else View.VISIBLE
                 if (preparing || canAnalyze && indexed < total) panel.postDelayed({
-                    if (active && panel.isAttachedToWindow && screen == Screen.ACTIVITIES) refresh()
+                    if (active && panel.isAttachedToWindow && screen == Screen.ACTIVITIES &&
+                        !RoomReachability.offline) refresh()
                 }, 8_000)
             }
         }
@@ -2085,7 +2181,7 @@ class RoomActivity : Activity() {
                                 if (latest != null) {
                                     update(latest)
                                     if (latest.copyPending()) handler.postDelayed(this, 4_000L)
-                                } else if (result.isFailure) {
+                                } else if (result.isFailure && !RoomReachability.offline) {
                                     handler.postDelayed(this, 8_000L)
                                 }
                             }
@@ -2138,13 +2234,19 @@ class RoomActivity : Activity() {
             it.source == RadioSource.LIBRARY || (phone()?.local != true && authorizedExternalRadio == (device to it))
         }?.snapshot()
 
-    private fun phonePlaybackSnapshot(target: Room): JSONObject? = if (phone()?.local == true)
-        RoomPlayback.phoneSnapshot(target.id) else RoomPlayback.bufferedSnapshot(target.id)
+    private fun phonePlaybackSnapshot(target: Room): JSONObject? {
+        if (effectiveLocal()) {
+            val phoneSnapshot = RoomPlayback.phoneSnapshot(target.id)
+            if (phoneSnapshot.has("current")) return phoneSnapshot
+            return RoomPlayback.bufferedSnapshot(target.id) ?: phoneSnapshot
+        }
+        return RoomPlayback.bufferedSnapshot(target.id)
+    }
 
     private fun refreshInsights(target: Room, radioActive: Boolean) {
         val panel = insightsPanel ?: return
         panel.renderBuffer(RoomPlayback.bufferedTracks(target.id))
-        if (phone()?.local == true) {
+        if (effectiveLocal()) {
             panel.trafficUnavailable("Offline playback uses files on this device.")
             panel.renderQueue(null)
             return

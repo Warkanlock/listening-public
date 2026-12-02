@@ -131,8 +131,23 @@ class RoomPlayback : MediaSessionService() {
         val finished: JSONObject? = null
     )
 
+    // The open phone listen (ADR 0017): the song playing from the phone
+    // copy, when it started, and whether it is ending on its own.
+    private var phoneListenKey: String? = null
+    private var phoneListenStarted = 0.0
+    private var phoneEnded = false
+
+    // The moment the room is declared unreachable, a pending buffered
+    // session stops being the room's and becomes the phone's record
+    // (ADR 0017); the lazy conversions elsewhere are only backstops.
+    private val reachabilityListener: () -> Unit = {
+        if (RoomReachability.offline) phone?.let { convertBuffered(it) }
+    }
+
     override fun onCreate() {
         super.onCreate()
+        RoomReachability.attach(this)
+        RoomReachability.addListener(reachabilityListener)
         room = Room.load(this)
         buffer = QueueAudioBuffer(this)
         phone = room?.let { PhoneLibrary.get(this, it.replicaId) }
@@ -169,6 +184,7 @@ class RoomPlayback : MediaSessionService() {
                     return
                 }
                 if (state == Player.STATE_ENDED && phoneTrack != null) {
+                    phoneEnded = true
                     command("next")
                     return
                 }
@@ -317,6 +333,10 @@ class RoomPlayback : MediaSessionService() {
         radioErrors = 0
         yieldedToOtherPlayer = false
         joined = false
+        phone?.let { library ->
+            if (phoneListenKey != null) closePhoneListen(library, completed = false)
+            convertBuffered(library)
+        }
         offline = null
         rejoining = false
         pendingControls.clear()
@@ -552,7 +572,11 @@ class RoomPlayback : MediaSessionService() {
             return
         }
         val library = phone
-        if (library != null && library.local) {
+        if (library != null && (library.local ||
+                (RoomReachability.offline && (fields.has("key") || phoneTrack != null)))) {
+            // A play that starts from the phone copy supersedes any
+            // buffered room session still waiting to reconcile (ADR 0017).
+            if (offline != null) convertBuffered(library)
             playOnPhone(library, op, fields)
             return
         }
@@ -576,7 +600,8 @@ class RoomPlayback : MediaSessionService() {
                 if (op == "snapshot") target.session() else target.action(op, fields)
             }
             main.post {
-                if (closed || epoch != playbackEpoch || yieldedToOtherPlayer || phone?.local == true) return@post
+                if (closed || epoch != playbackEpoch || yieldedToOtherPlayer || phone?.local == true ||
+                    phoneTrack != null) return@post
                 result.onSuccess { receiveSnapshot(target, it) }.onFailure {
                     val current = snapshot?.optJSONObject("current")
                     val cached = current?.let { track -> cachedAudio(target, track, activeProfile) }
@@ -621,6 +646,9 @@ class RoomPlayback : MediaSessionService() {
             remote.opt("current_ref") != local.base.opt("current_ref") ||
             remote.optLong("occurrence") != local.base.optLong("occurrence") ||
             !remote.optBoolean("output_selected", true)) {
+            // The room will not reconcile this buffered session: its
+            // advances become listen-log rows instead of vanishing (ADR 0017).
+            phone?.let { convertBuffered(it) }
             offline = null
             applySnapshot(target, remote)
             return
@@ -662,6 +690,49 @@ class RoomPlayback : MediaSessionService() {
         }
     }
 
+    private fun closePhoneListen(library: PhoneLibrary, completed: Boolean) {
+        val key = phoneListenKey ?: return
+        phoneListenKey = null
+        val heard = (player.currentPosition / 1000.0).coerceAtLeast(0.0)
+        library.logListen(key, phoneListenStarted, heard, completed)
+    }
+
+    private fun openPhoneListen(library: PhoneLibrary, track: JSONObject) {
+        closePhoneListen(library, completed = phoneEnded)
+        phoneEnded = false
+        phoneListenKey = track.getString("key")
+        phoneListenStarted = System.currentTimeMillis() / 1000.0
+    }
+
+    /**
+     * A buffered room session that will never reconcile still heard real
+     * songs: each boundary it crossed becomes a listen-log row (ADR 0017).
+     * The first track began live, so the room already holds its start and
+     * only its terminal is reported (began = false).
+     */
+    private fun convertBuffered(library: PhoneLibrary) {
+        val session = offline ?: return
+        offline = null
+        val current = session.base.optJSONObject("current") ?: return
+        val upcoming = session.base.optJSONArray("upcoming")
+        val tracks = mutableListOf(current)
+        if (upcoming != null) for (i in 0 until upcoming.length())
+            upcoming.optJSONObject(i)?.let(tracks::add)
+        val boundaries = session.advances + listOfNotNull(session.finished)
+        if (boundaries.isEmpty()) return
+        var start = System.currentTimeMillis() / 1000.0 -
+            boundaries.sumOf { it.optDouble("position", 0.0) }
+        boundaries.forEachIndexed { index, boundary ->
+            val track = tracks.getOrNull(index) ?: return@forEachIndexed
+            val heard = boundary.optDouble("position", 0.0)
+            val ref = AUDIO_REF.find(track.optString("audio"))?.let { match -> audioRef(match) }
+            val identity = ref?.let { library.identityForRef(it) }
+            if (identity != null) library.logListen(identity, start, heard,
+                boundary.optBoolean("natural"), began = index > 0)
+            start += heard
+        }
+    }
+
     private fun playOnPhone(library: PhoneLibrary, op: String, fields: JSONObject) {
         val key = phoneTrack?.optString("key").orEmpty()
         when (op) {
@@ -672,9 +743,15 @@ class RoomPlayback : MediaSessionService() {
                     else -> library.playing(key, -1)
                 }
                 if (track == null) {
-                    if (op == "previous") player.seekTo(0) else player.pause()
+                    if (op == "previous") player.seekTo(0)
+                    else {
+                        closePhoneListen(library, completed = phoneEnded)
+                        phoneEnded = false
+                        player.pause()
+                    }
                     return
                 }
+                openPhoneListen(library, track)
                 val item = MediaItem.Builder().setMediaId(track.getString("key"))
                     .setUri(Uri.parse("replica:///audio/" + track.getString("local_hash")))
                     .setMediaMetadata(MediaMetadata.Builder().setTitle(track.getString("title"))
@@ -838,12 +915,19 @@ class RoomPlayback : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        RoomReachability.removeListener(reachabilityListener)
         instance = null
         embeddedDevice = null
         embeddedRef = null
         embeddedBytes = null
         closed = true
         joined = false
+        // Settle the phone's own record before the player goes away (ADR 0017).
+        phone?.let { library ->
+            if (phoneListenKey != null)
+                closePhoneListen(library, completed = player.playbackState == Player.STATE_ENDED)
+            if (offline != null) convertBuffered(library)
+        }
         if (radioRoom != null) {
             reportRadioPresence(false)
             radioRoom = null

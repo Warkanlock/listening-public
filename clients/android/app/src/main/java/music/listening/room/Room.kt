@@ -171,6 +171,8 @@ internal class Room(val origin: String, val id: String, private val token: Strin
                 .post(body.toString().toRequestBody("application/json".toMediaType()))
             return try {
                 network.newCall(request.build()).also(onCall).execute().use { response ->
+                    // Any HTTP reply means the room answered (ADR 0017).
+                    RoomReachability.noteSuccess()
                     val cookie = response.header("Set-Cookie")?.let { raw ->
                         HttpCookie.parse(raw).firstOrNull { it.name == "lr_token" }?.value
                     }
@@ -179,6 +181,7 @@ internal class Room(val origin: String, val id: String, private val token: Strin
             } catch (error: PairingRequired) {
                 throw error
             } catch (error: IOException) {
+                RoomReachability.noteFailure()
                 throw RoomUnreachable(network.tailscale, error)
             }
         }
@@ -202,7 +205,11 @@ internal class Room(val origin: String, val id: String, private val token: Strin
         if (reply.status !in 200..299) {
             val reason = runCatching { JSONObject(reply.text).getString("error") }.getOrNull()
             val failure = RoomHttpError(reply.status, reason ?: "Room returned HTTP ${reply.status}.")
-            if (reply.status in setOf(502, 503, 504)) throw RoomUnreachable(network.tailscale, failure)
+            if (reply.status in setOf(502, 503, 504)) {
+                // A gateway that cannot reach the room is the room being unreachable.
+                RoomReachability.noteFailure()
+                throw RoomUnreachable(network.tailscale, failure)
+            }
             throw failure
         }
         return JSONObject(reply.text)
@@ -295,6 +302,7 @@ internal class Room(val origin: String, val id: String, private val token: Strin
         }.distinctBy { it.optString("musicbrainz_id") }
     }
     fun heartbeat() = request("/api/device", registration(id))
+    fun reportListens(listens: JSONArray) = request("/api/replica/listens", JSONObject().put("listens", listens))
     fun radioPresence(source: String?): Boolean {
         val body = JSONObject().put("output", id).put("source", source ?: JSONObject.NULL)
         val reply = fetch(network, origin, "/api/radio/presence", token, body)

@@ -91,13 +91,16 @@ internal class RoomNetwork(context: Context, origin: String, private val homeWif
         fun call(client: OkHttpClient, route: Route? = null): Call {
             val transfer = url.encodedPath == "/api/replica" || url.encodedPath == "/api/replica/original" || url.queryParameter("format") != null ||
                 url.queryParameter("save") == "1"
+            // The base client's overall call timeout bounds interactive calls
+            // (ADR 0017): a blackholed connection must fail in seconds, not
+            // wait out a long read timeout. Long-running calls lift it here.
             val requestClient = when {
-                transfer -> client.newBuilder().readTimeout(6, TimeUnit.MINUTES).build()
-                url.encodedPath == "/api/extensions/health" -> client.newBuilder().readTimeout(135, TimeUnit.SECONDS).build()
+                transfer -> client.newBuilder().readTimeout(6, TimeUnit.MINUTES).callTimeout(0, TimeUnit.SECONDS).build()
+                url.encodedPath == "/api/extensions/health" -> client.newBuilder().readTimeout(135, TimeUnit.SECONDS).callTimeout(150, TimeUnit.SECONDS).build()
                 url.encodedPath == "/api/requests/copies" || url.encodedPath.startsWith("/api/connections/") ||
                     url.encodedPath.startsWith("/api/discover/recording/") || url.encodedPath == "/api/discover/matches" ||
                     url.encodedPath == "/api/playlists/add-song" || url.encodedPath in setOf("/api/discovery/search", "/api/discovery/import") ->
-                    client.newBuilder().readTimeout(75, TimeUnit.SECONDS).build()
+                    client.newBuilder().readTimeout(75, TimeUnit.SECONDS).callTimeout(90, TimeUnit.SECONDS).build()
                 else -> client
             }
             val guardedClient = if (queueBuffering) {
@@ -199,6 +202,7 @@ internal class RoomNetwork(context: Context, origin: String, private val homeWif
     companion object {
         private val direct = OkHttpClient.Builder()
             .connectTimeout(6, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(15, TimeUnit.SECONDS)
             .followRedirects(false).followSslRedirects(false).build()
 
         private fun tailnetAddress(address: InetAddress): Boolean {

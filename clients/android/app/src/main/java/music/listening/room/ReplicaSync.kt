@@ -69,6 +69,12 @@ internal object ReplicaSync {
             cursor = page.getString("next")
         } while (cursor.isNotEmpty())
 
+        // Offline listens go up before new audio comes down (ADR 0017):
+        // the room resolves them against the catalog just copied. A
+        // failed upload keeps the log for the next sync and never
+        // blocks the audio below.
+        val listensFailed = runCatching { uploadListens(room, library) }.isFailure
+
         var failed = 0
         var reason = ""
         fun attempt(work: () -> Unit) {
@@ -82,8 +88,38 @@ internal object ReplicaSync {
             progress = "Sending ${original.track.optString("title")}…"
             attempt { upload(room, library, original) }
         }
-        var row = 0L
         var copied = 0
+        fun save(track: JSONObject) {
+            val audio = track.getJSONObject("original")
+            val hash = audio.getString("hash")
+            if (library.has(hash)) library.catalogPage(org.json.JSONArray().put(track), round)
+            else {
+                if (library.app.filesDir.usableSpace < audio.getLong("size") + (16L shl 20))
+                    throw IllegalStateException("Phone storage is full. Free space, then sync again.")
+                val path = track.getString("audio")
+                room.audioUrl(path) // Validate the room's streaming route before selecting its replica equivalent.
+                val request = Request.Builder().url(room.origin + "/api/replica" + path.removePrefix("/api"))
+                    .header("X-Listening-Collection", library.options.getString("collection", "")!!)
+                    .header("Cookie", room.cookieHeader).build()
+                room.network.newCall(request).execute().use { response ->
+                    if (response.code in setOf(401, 403, 409))
+                        throw IllegalStateException("Room access or collection changed. Check offline sync in Devices.")
+                    if (!response.isSuccessful) throw SongRejected("Room returned HTTP ${response.code} for this song.")
+                    val stream = response.body?.byteStream() ?: throw IOException("Empty audio response.")
+                    library.store(stream, hash, audio.getLong("size"), audio.getString("suffix"), track, round)
+                }
+                copied++
+            }
+        }
+        // The Offline mix lands first, so a phone that loses its room
+        // mid-sync still has a playlist that plays (ADR 0017). The main
+        // pass below re-offers these rows and finds them already saved.
+        for ((_, track) in library.mixDownloads(round, library.mixKeys(onPhone = false))) {
+            if (!library.enabled) return
+            progress = "Saving ${track.getString("title")}…"
+            attempt { save(track) }
+        }
+        var row = 0L
         while (library.enabled) {
             val batch = library.downloads(round, row)
             if (batch.isEmpty()) break
@@ -91,32 +127,28 @@ internal object ReplicaSync {
                 if (!library.enabled) return
                 row = id
                 progress = "Saving ${track.getString("title")}…"
-                attempt {
-                    val audio = track.getJSONObject("original")
-                    val hash = audio.getString("hash")
-                    if (library.has(hash)) library.catalogPage(org.json.JSONArray().put(track), round)
-                    else {
-                        if (library.app.filesDir.usableSpace < audio.getLong("size") + (16L shl 20))
-                            throw IllegalStateException("Phone storage is full. Free space, then sync again.")
-                        val path = track.getString("audio")
-                        room.audioUrl(path) // Validate the room's streaming route before selecting its replica equivalent.
-                        val request = Request.Builder().url(room.origin + "/api/replica" + path.removePrefix("/api"))
-                            .header("X-Listening-Collection", library.options.getString("collection", "")!!)
-                            .header("Cookie", room.cookieHeader).build()
-                        room.network.newCall(request).execute().use { response ->
-                            if (response.code in setOf(401, 403, 409))
-                                throw IllegalStateException("Room access or collection changed. Check offline sync in Devices.")
-                            if (!response.isSuccessful) throw SongRejected("Room returned HTTP ${response.code} for this song.")
-                            val stream = response.body?.byteStream() ?: throw IOException("Empty audio response.")
-                            library.store(stream, hash, audio.getLong("size"), audio.getString("suffix"), track, round)
-                        }
-                        copied++
-                    }
-                }
+                attempt { save(track) }
             }
         }
-        progress = if (failed > 0) "$failed transfer(s) still need sync. $reason"
-            else "Sync complete · $count catalog entries · $copied new copies."
+        progress = (if (failed > 0) "$failed transfer(s) still need sync. $reason"
+            else "Sync complete · $count catalog entries · $copied new copies.") +
+            if (listensFailed) " Listens will retry next sync." else ""
+    }
+
+    private fun uploadListens(room: Room, library: PhoneLibrary) {
+        val pending = library.pendingListens()
+        if (pending.isEmpty()) return
+        val items = org.json.JSONArray()
+        for (listen in pending) items.put(JSONObject()
+            .put("id", listen.id).put("key", listen.key).put("started", listen.started)
+            .put("listened", listen.heard).put("completed", listen.completed).put("began", listen.began))
+        val reply = room.reportListens(items)
+        val settled = mutableListOf<String>()
+        for (field in listOf("accepted", "duplicates", "unknown")) {
+            val ids = reply.optJSONArray(field) ?: continue
+            for (i in 0 until ids.length()) settled.add(ids.getString(i))
+        }
+        library.clearListens(settled)
     }
 
     private fun upload(room: Room, library: PhoneLibrary, original: Original) {

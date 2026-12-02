@@ -70,6 +70,35 @@ class PlayEventsStoreTest(unittest.TestCase):
         # recording against an unopenable path is swallowed.
         broken.record("started", "1", 1, "key-1", None, None, None)
 
+    def test_record_reported_pairs_dedup_and_timestamps(self):
+        event = {"listen_id": "listen-0001", "ts": 1000.0, "listened": 42.0,
+                 "completed": True, "ref": "7", "track_index": 7,
+                 "record_key": "key-7", "request_id": None}
+        skipped = {"listen_id": "listen-0002", "ts": 2000.0, "listened": 3.0,
+                   "completed": False, "ref": "custom-9", "track_index": None,
+                   "record_key": None, "request_id": 9}
+        accepted, duplicates = self.store.record_reported("phone-1", [event, skipped])
+        self.assertEqual(accepted, ["listen-0001", "listen-0002"])
+        self.assertEqual(duplicates, [])
+        connection = sqlite3.connect(str(self.store.database))
+        try:
+            rows = connection.execute(
+                "SELECT ts, kind, ref, record_key, request_id, device_id, listened "
+                "FROM play_events ORDER BY id").fetchall()
+        finally:
+            connection.close()
+        self.assertEqual(rows, [
+            (1000.0, "started", "7", "key-7", None, "phone-1", None),
+            (1042.0, "completed", "7", "key-7", None, "phone-1", 42.0),
+            (2000.0, "started", "custom-9", None, 9, "phone-1", None),
+            (2003.0, "skipped", "custom-9", None, 9, "phone-1", 3.0),
+        ])
+        # A retried batch records nothing twice (ADR 0017).
+        accepted, duplicates = self.store.record_reported("phone-1", [event, skipped])
+        self.assertEqual(accepted, [])
+        self.assertEqual(duplicates, ["listen-0001", "listen-0002"])
+        self.assertEqual(self.store.stats("key-7"), (1, 1000.0))
+
     def test_history_uses_starts_for_recency_and_completions_for_counts(self):
         self.store.record("started", "1", 1, "repeated")
         self.store.record("completed", "1", 1, "repeated")

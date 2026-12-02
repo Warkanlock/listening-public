@@ -19,7 +19,7 @@ internal const val MAX_IMPORT = 512L * 1024 * 1024
 
 /** One app-private SQLite replica per pairing. A committed original always has all its chunks. */
 internal class PhoneLibrary private constructor(val app: Context, val device: String) :
-    SQLiteOpenHelper(app, "phone-${UUID.fromString(device)}.sqlite3", null, 1) {
+    SQLiteOpenHelper(app, "phone-${UUID.fromString(device)}.sqlite3", null, 2) {
     val options = app.getSharedPreferences("offline-$device", Context.MODE_PRIVATE)
     var enabled: Boolean
         get() = options.getBoolean("enabled", false)
@@ -33,10 +33,21 @@ internal class PhoneLibrary private constructor(val app: Context, val device: St
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE originals(hash TEXT PRIMARY KEY, size INTEGER NOT NULL, suffix TEXT NOT NULL, imported INTEGER DEFAULT 0, seen TEXT)")
         db.execSQL("CREATE TABLE chunks(hash TEXT, part INTEGER, bytes BLOB NOT NULL, PRIMARY KEY(hash,part)) WITHOUT ROWID")
-        db.execSQL("CREATE TABLE songs(key TEXT PRIMARY KEY, title TEXT, artist TEXT, album TEXT, details TEXT NOT NULL, hash TEXT, wanted TEXT, round TEXT)")
+        db.execSQL("CREATE TABLE songs(key TEXT PRIMARY KEY, title TEXT, artist TEXT, album TEXT, details TEXT NOT NULL, hash TEXT, wanted TEXT, round TEXT, ref TEXT)")
         db.execSQL("CREATE INDEX song_audio ON songs(hash)")
+        db.execSQL("CREATE INDEX song_ref ON songs(ref)")
+        db.execSQL(LISTENS_SCHEMA)
     }
-    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) = Unit
+
+    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
+        if (old < 2) {
+            // ADR 0017: the listen log, and the session ref each song came
+            // from, so a buffered queue track can find its replica identity.
+            db.execSQL("ALTER TABLE songs ADD COLUMN ref TEXT")
+            db.execSQL("CREATE INDEX song_ref ON songs(ref)")
+            db.execSQL(LISTENS_SCHEMA)
+        }
+    }
 
     private fun <T> write(block: (SQLiteDatabase) -> T): T {
         val db = writableDatabase
@@ -62,6 +73,11 @@ internal class PhoneLibrary private constructor(val app: Context, val device: St
             put("key", track.getString("key")); put("title", track.getString("title"))
             put("artist", track.optString("artist")); put("album", track.optString("album"))
             put("details", track.toString())
+            // The shared session addresses a song as its catalog index or
+            // custom-<id>; the audio path is where a replica row states it.
+            AUDIO_REF.find(track.optString("audio"))?.let { match ->
+                put("ref", audioRef(match))
+            }
         }
         db.insertWithOnConflict("songs", null, values, SQLiteDatabase.CONFLICT_IGNORE)
         if (hash != null) values.put("hash", hash)
@@ -179,6 +195,94 @@ internal class PhoneLibrary private constructor(val app: Context, val device: St
         }
     }
 
+    /** The replica identity for a shared-session ref ("412" or "custom-17"), or null. */
+    fun identityForRef(ref: String) = readableDatabase.rawQuery(
+        "SELECT key FROM songs WHERE ref=? LIMIT 1", arrayOf(ref)).use {
+        if (it.moveToFirst()) it.getString(0) else null
+    }
+
+    // The listen log (ADR 0017): listens heard away from the room, kept
+    // until a sync hands them to the room and the room confirms them.
+
+    fun logListen(key: String, started: Double, heard: Double, completed: Boolean, began: Boolean = true): String {
+        val id = UUID.randomUUID().toString()
+        write { db ->
+            db.execSQL("INSERT INTO listens(id,song,started,heard,completed,began) VALUES(?,?,?,?,?,?)",
+                arrayOf<Any>(id, key, started, heard, if (completed) 1 else 0, if (began) 1 else 0))
+        }
+        return id
+    }
+
+    fun pendingListens(limit: Int = 500): List<PendingListen> = readableDatabase.rawQuery(
+        "SELECT id,song,started,heard,completed,began FROM listens ORDER BY started LIMIT ?",
+        arrayOf(limit.toString())).use { c ->
+        buildList { while (c.moveToNext()) add(PendingListen(c.getString(0), c.getString(1),
+            c.getDouble(2), c.getDouble(3), c.getInt(4) != 0, c.getInt(5) != 0)) }
+    }
+
+    fun clearListens(ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        write { db -> ids.forEach { db.execSQL("DELETE FROM listens WHERE id=?", arrayOf(it)) } }
+    }
+
+    /** Recently heard on this phone, newest first, one row per song. */
+    fun recentListens(limit: Int = 50): List<JSONObject> = readableDatabase.rawQuery(
+        """SELECT s.details,s.hash FROM listens l JOIN songs s ON s.key=l.song
+           ORDER BY l.started DESC LIMIT 200""", null).use { c ->
+        val seen = mutableSetOf<String>()
+        buildList {
+            while (c.moveToNext() && size < limit) {
+                val details = JSONObject(c.getString(0))
+                if (seen.add(details.getString("key")))
+                    add(details.put("local_hash", c.getString(1)))
+            }
+        }
+    }
+
+    // The Offline mix: one deterministic weekly pick, so the showcase
+    // playlist and the sync's download priority choose the same songs.
+
+    private fun mixCandidates(onPhone: Boolean): List<String> {
+        val filter = if (onPhone) "s.hash IS NOT NULL" else "s.wanted IS NOT NULL"
+        return readableDatabase.rawQuery(
+            "SELECT s.key FROM songs s WHERE $filter AND $visible ORDER BY s.key", null).use { c ->
+            buildList { while (c.moveToNext()) add(c.getString(0)) }
+        }
+    }
+
+    /**
+     * The week's mix: every downloadable song ranked by a hash of the
+     * week and its key, the first sixty win. Ranking is per song, so
+     * the on-phone mix is exactly the week's mix filtered to what has
+     * arrived, and sync's download priority targets the same sixty.
+     */
+    fun mixKeys(onPhone: Boolean): List<String> {
+        val calendar = java.util.Calendar.getInstance()
+        val week = calendar.get(java.util.Calendar.YEAR) * 54 + calendar.get(java.util.Calendar.WEEK_OF_YEAR)
+        val ranked = mixCandidates(onPhone = false)
+            .sortedBy { key -> MessageDigest.getInstance("SHA-256")
+                .digest("$week:$key".toByteArray()).hex() }
+            .take(60)
+        if (!onPhone) return ranked
+        val arrived = mixCandidates(onPhone = true).toSet()
+        return ranked.filter { it in arrived }
+    }
+
+    fun mixAvailable() = mixCandidates(onPhone = true).isNotEmpty()
+
+    fun offlineMix(): List<JSONObject> = mixKeys(onPhone = true).mapNotNull { playing(it) }
+
+    /** This round's downloads for the given keys, so sync saves the mix first. */
+    fun mixDownloads(round: String, keys: List<String>): List<Pair<Long, JSONObject>> {
+        if (keys.isEmpty()) return emptyList()
+        val marks = keys.joinToString(",") { "?" }
+        return readableDatabase.rawQuery(
+            "SELECT rowid,details FROM songs WHERE round=? AND wanted IS NOT NULL AND wanted IS NOT hash AND key IN ($marks)",
+            (listOf(round) + keys).toTypedArray()).use { c ->
+            buildList { while (c.moveToNext()) add(c.getLong(0) to JSONObject(c.getString(1))) }
+        }
+    }
+
     fun missingImports(round: String) = readableDatabase.rawQuery(
         """SELECT o.hash,o.size,o.suffix,s.details FROM originals o JOIN songs s ON s.key='phone:'||o.hash
            WHERE o.imported=1 AND coalesce(o.seen,'')!=?""", arrayOf(round)
@@ -229,4 +333,16 @@ internal class PhoneLibrary private constructor(val app: Context, val device: St
 }
 
 internal data class Original(val hash: String, val size: Long, val suffix: String, val track: JSONObject)
+internal data class PendingListen(val id: String, val key: String, val started: Double,
+                                  val heard: Double, val completed: Boolean, val began: Boolean)
+
+private const val LISTENS_SCHEMA =
+    "CREATE TABLE IF NOT EXISTS listens(id TEXT PRIMARY KEY, song TEXT NOT NULL, started REAL NOT NULL, heard REAL NOT NULL, completed INTEGER NOT NULL, began INTEGER NOT NULL DEFAULT 1)"
+internal val AUDIO_REF = Regex("""/api/audio/(custom/)?([0-9]+)""")
+
+/** The session ref an audio path names: the catalog index, or custom-<id>. */
+internal fun audioRef(match: MatchResult): String {
+    val id = match.groupValues[2]
+    return if (match.groupValues[1].isEmpty()) id else "custom-$id"
+}
 private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
