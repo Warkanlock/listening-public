@@ -91,15 +91,14 @@ class CardHistoryWorker(app: Context, params: WorkerParameters) : Worker(app, pa
 
     override fun doWork(): Result {
         val device = inputData.getString("device") ?: return Result.success()
-        val room = Room.load(applicationContext, homeWifi = true, observeReachability = false) { next ->
-            call = next
-            if (isStopped) next.cancel()
-        }
-            ?: return Result.success()
-        if (room.replicaId != device) return Result.success()
-        val history = CardHistory.forRoom(applicationContext, room)
-        if (!history.enabled) return Result.success()
+        val selected = Room.load(applicationContext, homeWifi = true, expectedReplica = device) ?: return Result.success()
+        val history = CardHistory.forRoom(applicationContext, selected)
+        if (!history.enabled || history.pendingCount() == 0 && history.library.options.contains("collection")) return Result.success()
         return try {
+            val room = Room.connectForCard(applicationContext, device) { next ->
+                call = next
+                if (isStopped) next.cancel()
+            }
             CardHistorySync.sync(room, history) { isStopped || !history.enabled }
             if (!isStopped && history.enabled) history.status("Playlist listens synced.")
             Result.success()

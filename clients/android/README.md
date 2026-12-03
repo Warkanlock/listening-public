@@ -6,7 +6,7 @@ Download the signed Android APK from [GitHub Releases](https://github.com/Warkan
 
 Open **Listen** for **Weekly Discovery**, **Deep Dive**, **Radio**, **Activities**, and **Moods**. **Search** finds songs, artists, and albums in the room and links to **Browse catalogs** for other sources. **Library** holds collections, listening history, and offline music.
 
-Open **Library → Downloads → Saved playlists** to play MP3 playlists from your microSD card. Use **Downloads** to browse device files and open songs kept on the phone, even in airplane mode. For transfers and recent copies on the server, choose **Room download requests**. To build an offline trip, open **Library → Camping mode**, pick a song count, and save the mixes to your selected music folder over Wi-Fi.
+Open **Library → Downloads → Saved playlists** to play MP3 playlists from your microSD card. Offline, **Library → Playlists** opens the card list directly unless older phone-library playlists are also saved. Use **Downloads** to browse device files and open songs kept on the phone, even in airplane mode. For transfers and recent copies on the server, choose **Room download requests**. To build an offline trip, open **Library → Camping mode**, pick a song count, and save the mixes to your selected music folder over Wi-Fi.
 
 ### Update the app
 
@@ -22,7 +22,7 @@ A magnet identifies a playlist that follows a source. The label identifies Spoti
 
 ### Play or save device files
 
-Open **Device files** and select a music folder on internal or removable storage. Choose a file or saved playlist to listen without a connection. To save room songs into a music folder, open **Device files → Save for offline** and connect to the room over Wi-Fi. The app can use a private VPN carried over Wi-Fi. If the saved hostname is unreachable, choose **Wi-Fi address or invitation** and enter the room’s local URL including its port. A paired phone verifies the room before reusing its device credential. Reopen the same playlist to resume a transfer or pick up newer tracks.
+Open **Device files** and select a music folder on internal or removable storage. Choose a file or saved playlist to listen without a connection. To save room songs into a music folder, open **Device files → Save for offline** and connect to the room over Wi-Fi. The app can use a private VPN carried over Wi-Fi. If the saved Wi-Fi address fails, Listening tries the main pairing for the same room, including a Tailscale pairing over Wi-Fi. If both addresses fail, choose **Wi-Fi address or invitation** and enter the room’s local URL including its port. A paired phone verifies the room before reusing its device credential. Reopen the same playlist to resume a transfer or pick up newer tracks.
 
 Open a room playlist and tap **Save playlist to microSD**. The first time, choose a Music folder on the removable card in Android’s folder picker. Listening remembers that folder, keeps existing MP3s at their original quality, and converts other playable files to 192 kbps MP3. The transfer continues when you leave the screen. Open **Downloads → Saved playlists** and tap a playlist to play its files in order, including in airplane mode. If the room is missing recordings, the APK checks again on unmetered Wi-Fi and copies newly available tracks. Tap Save again for an immediate refresh. Existing phone-library playlists also have **Save playlist to microSD** in their offline save options.
 

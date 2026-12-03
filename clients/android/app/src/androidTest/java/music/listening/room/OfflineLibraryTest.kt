@@ -191,6 +191,27 @@ class OfflineLibraryTest {
         assertFalse(library.has(hash))
     }
 
+    @Test fun cardRouteFailureLeavesTheRoomCatalogReachable() {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val origin = server.url("/").toString().removeSuffix("/")
+            val primary = Room(origin, device, "fixture", RoomNetwork(app, origin))
+            // A loopback address is unreachable through the private Wi-Fi transfer route.
+            val card = Room(origin, device, "fixture", RoomNetwork(app, origin, homeWifi = true))
+            for (status in listOf(502, 503, 504)) {
+                server.enqueue(MockResponse().setResponseCode(status))
+                assertTrue(runCatching { primary.requireCatalog() }.exceptionOrNull() is RoomUnreachable)
+            }
+            server.enqueue(MockResponse().setBody("{}"))
+            primary.heartbeat()
+            assertTrue(runCatching { card.requireCatalog() }.exceptionOrNull() is RoomUnreachable)
+            assertFalse(RoomReachability.offline)
+            server.enqueue(MockResponse().setBody("""{"tracks":[{"title":"One"}]}"""))
+            assertEquals("One", primary.get("/api/tracks").getJSONArray("tracks").getJSONObject(0).getString("title"))
+        } finally { server.shutdown() }
+    }
+
     @Test fun canceledSearchAndGatewayResponsesProduceOnlyRealTransitions() {
         val server = MockWebServer()
         server.start()

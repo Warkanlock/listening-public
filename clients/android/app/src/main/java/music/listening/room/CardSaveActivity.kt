@@ -151,8 +151,7 @@ class CardSaveActivity : Activity() {
     private fun formatLabel() = "Save format · " + CardFormat.load(this).label
 
     private fun paired(task: CardSaveOperation) =
-        Room.load(this, homeWifi = true, expectedReplica = intent.getStringExtra(PLAYLIST_REPLICA),
-            onCall = task::register) ?: throw PairingRequired()
+        Room.connectForCard(this, intent.getStringExtra(PLAYLIST_REPLICA), task::register)
 
     private fun openPairing() {
         val pairing = Intent(this, RoomActivity::class.java)
@@ -179,9 +178,7 @@ class CardSaveActivity : Activity() {
         list.removeAllViews()
         status.text = "Looking for the room on Wi-Fi…"
         work({ task ->
-            val room = Room.load(this, homeWifi = true, onCall = task::register)
-            if (room == null) throw PairingRequired()
-            room.requireCatalog()
+            val room = paired(task)
             room.get("/api/overview").getJSONArray("playlists")
         }) { rows ->
             find.text = "Refresh playlists"

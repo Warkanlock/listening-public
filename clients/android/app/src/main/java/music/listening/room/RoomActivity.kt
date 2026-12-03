@@ -277,6 +277,13 @@ class RoomActivity : Activity() {
     }
 
     private fun openSection(destination: Screen, artist: ArtistPage? = null) {
+        if (destination == Screen.PLAYLISTS && effectiveLocal()) {
+            val library = phone()
+            if (library == null || !library.enabled || library.collections().none { it.id.startsWith("playlist:") }) {
+                openSavedPlaylists()
+                return
+            }
+        }
         sectionTrail.addLast(Location(screen, artistPage, listPosition(), pageScroll?.scrollY, searchField?.text?.toString()))
         screen = destination
         artistPage = artist

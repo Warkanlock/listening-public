@@ -56,6 +56,25 @@ internal class Room(val origin: String, val id: String, private val token: Strin
             return null
         }
 
+        /** Keep Wi-Fi transfers on a proven route to the same paired room. */
+        fun connectForCard(context: Context, expectedReplica: String?, onCall: (Call) -> Unit): Room {
+            val preferred = load(context, homeWifi = true, expectedReplica = expectedReplica, onCall = onCall)
+                ?: throw PairingRequired()
+            try {
+                preferred.requireCatalog()
+                return preferred
+            } catch (failure: IOException) {
+                if (failure !is RoomUnreachable && failure !is PairingRequired) throw failure
+                val primary = load(context, expectedReplica = preferred.replicaId) ?: throw failure
+                if (primary.origin == preferred.origin && primary.id == preferred.id && primary.token == preferred.token) throw failure
+                val network = RoomNetwork(context, primary.origin, homeWifi = true, onCall = onCall,
+                    proof = RoomProof(primary.id, primary.token))
+                val alternate = Room(primary.origin, primary.id, primary.token, network, preferred.replicaId, preferred.cardOrigin)
+                alternate.requireCatalog()
+                return alternate
+            }
+        }
+
         fun forget(context: Context, replicaId: String) {
             for (name in listOf(PREFS, CARD_WIFI, RECOVERY)) {
                 val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
@@ -186,11 +205,12 @@ internal class Room(val origin: String, val id: String, private val token: Strin
                 .header("X-Listening-Output-Name", encode(Build.MODEL.take(60)).replace("+", "%20"))
             if (body != null) request.header("Origin", origin)
                 .post(body.toString().toRequestBody("application/json".toMediaType()))
+            val reportsRoomStatus = observeReachability && !network.usesHomeWifi
             var activeCall: Call? = null
             return try {
                 network.newCall(request.build()).also { activeCall = it; onCall(it) }.execute().use { response ->
-                    if (observeReachability && response.code in setOf(502, 503, 504)) RoomReachability.noteFailure()
-                    else if (observeReachability && response.isSuccessful && path in setOf("/api/device", "/api/session", "/api/room"))
+                    if (reportsRoomStatus && response.code in setOf(502, 503, 504)) RoomReachability.noteFailure()
+                    else if (reportsRoomStatus && response.isSuccessful && path in setOf("/api/device", "/api/session", "/api/room"))
                         RoomReachability.noteSuccess()
                     val cookie = response.header("Set-Cookie")?.let { raw ->
                         HttpCookie.parse(raw).firstOrNull { it.name == "lr_token" }?.value
@@ -201,7 +221,7 @@ internal class Room(val origin: String, val id: String, private val token: Strin
                 throw error
             } catch (error: IOException) {
                 if (activeCall?.isCanceled() == true && error !is java.io.InterruptedIOException) throw error
-                if (observeReachability) RoomReachability.noteFailure()
+                if (reportsRoomStatus) RoomReachability.noteFailure()
                 throw RoomUnreachable(network.tailscale, error)
             }
         }
@@ -234,10 +254,14 @@ internal class Room(val origin: String, val id: String, private val token: Strin
     }
 
     fun requireCatalog() {
-        val reply = fetch(network, origin, "/api/room", token, null)
+        val reply = fetch(network, origin, "/api/room", token, null, observeReachability = observeReachability)
         if (reply.status == 404) return // Older rooms expose the catalog directly.
         if (reply.status == 401) throw PairingRequired()
-        if (reply.status != 200) throw IOException("The room returned HTTP ${reply.status}. Try again.")
+        if (reply.status != 200) {
+            val error = RoomHttpError(reply.status, "The room returned HTTP ${reply.status}. Try again.")
+            if (reply.status in setOf(502, 503, 504)) throw RoomUnreachable(network.tailscale, error)
+            throw error
+        }
         if (JSONObject(reply.text).optString("state") == "catalog_loading") throw CatalogLoading()
     }
 
