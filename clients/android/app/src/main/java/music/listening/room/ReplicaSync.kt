@@ -53,27 +53,6 @@ internal object ReplicaSync {
 
     private fun sync(room: Room, library: PhoneLibrary, stopped: () -> Boolean) {
         val round = UUID.randomUUID().toString()
-        var cursor = "tracks-0"
-        var count = 0
-        do {
-            if (stopped()) return
-            val page = room.get("/api/replica?cursor=${Room.encode(cursor)}")
-            library.bind(page.getString("collection"))
-            val tracks = page.getJSONArray("tracks")
-            library.catalogPage(tracks, round)
-            count += tracks.length()
-            progress = "Copied $count catalog entries…"
-            cursor = page.getString("next")
-        } while (cursor.isNotEmpty())
-
-        // Offline listens go up before new audio comes down (ADR 0017):
-        // the room resolves them against the catalog just copied. A
-        // failed upload keeps the log for the next sync and never
-        // blocks the audio below.
-        val listensFailed = runCatching { uploadListens(room, library) }.isFailure
-
-        library.finishCatalog(round)
-        val mix = library.mixKeys(onPhone = false)
         var failed = 0
         var reason = ""
         fun attempt(work: () -> Unit) {
@@ -81,11 +60,6 @@ internal object ReplicaSync {
                 failed++
                 reason = error.message.orEmpty()
             }
-        }
-        for (original in library.missingImports(round)) {
-            if (stopped()) return
-            progress = "Sending ${original.track.optString("title")}…"
-            attempt { upload(room, library, original) }
         }
         var copied = 0
         fun save(track: JSONObject) {
@@ -141,11 +115,72 @@ internal object ReplicaSync {
                 copied++
             }
         }
-        // The Offline mix lands first, so a phone that loses its room
-        // mid-sync still has a playlist that plays (ADR 0017). The main
-        // pass below re-offers these rows and finds them already saved.
+        var listensFailed: Boolean? = null
+        fun fetch(cursor: String) = room.get("/api/replica?cursor=${Room.encode(cursor)}").also {
+            library.bind(it.getString("collection"))
+            // Acknowledge pending listens once the room identity is confirmed (ADR 0017).
+            if (listensFailed == null) listensFailed = runCatching { uploadListens(room, library) }.isFailure
+        }
+        var firstPage: JSONObject? = null
+        var revision = -1L
+        // Keep a few recently fetched pages by ref. Copy songs in playlist order even
+        // when their catalog positions are scattered or the next save overlaps this one.
+        val candidates = object : LinkedHashMap<String, JSONObject>(320, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, JSONObject>?) = size > 320
+        }
+        fun prioritizeSelections() {
+            while (!stopped() && revision != library.selectionRevision.get()) {
+                revision = library.selectionRevision.get()
+                for (ref in library.pendingRefs()) {
+                    if (stopped() || revision != library.selectionRevision.get()) break
+                    if (!candidates.containsKey(ref)) {
+                        val number = ref.removePrefix("custom-").toLongOrNull() ?: continue
+                        if (number !in 1..999999999999L) continue
+                        val section = if (ref.startsWith("custom-")) "requests" else "tracks"
+                        val cursor = "$section-${number - 1}"
+                        val page = fetch(cursor)
+                        if (cursor == "tracks-0") firstPage = page
+                        val rows = page.getJSONArray("tracks")
+                        for (i in 0 until rows.length()) {
+                            val track = rows.getJSONObject(i)
+                            val key = AUDIO_REF.matchEntire(track.optString("audio"))?.let(::audioRef)
+                                ?: track.optString("id")
+                            candidates[key] = track
+                        }
+                    }
+                    val track = candidates[ref] ?: continue
+                    if (track.optJSONObject("original") == null || !library.selectOriginal(track, round)) continue
+                    progress = "Saving ${track.getString("title")}…"
+                    attempt { save(track) }
+                }
+            }
+        }
+        var cursor = "tracks-0"
+        var count = 0
+        do {
+            if (stopped()) return
+            prioritizeSelections()
+            if (stopped()) return
+            val page = if (cursor == "tracks-0") firstPage ?: fetch(cursor) else fetch(cursor)
+            firstPage = null
+            val tracks = page.getJSONArray("tracks")
+            library.catalogPage(tracks, round)
+            count += tracks.length()
+            progress = "Copied $count catalog entries…"
+            cursor = page.getString("next")
+        } while (cursor.isNotEmpty())
+
+        library.finishCatalog(round)
+        val mix = library.mixKeys(onPhone = false)
+        for (original in library.missingImports(round)) {
+            if (stopped()) return
+            prioritizeSelections()
+            progress = "Sending ${original.track.optString("title")}…"
+            attempt { upload(room, library, original) }
+        }
         for ((_, track) in library.mixDownloads(round, mix)) {
             if (stopped()) return
+            prioritizeSelections()
             progress = "Saving ${track.getString("title")}…"
             attempt { save(track) }
         }
@@ -155,6 +190,7 @@ internal object ReplicaSync {
             if (batch.isEmpty()) break
             for ((id, track) in batch) {
                 if (stopped()) return
+                prioritizeSelections()
                 row = id
                 progress = "Saving ${track.getString("title")}…"
                 attempt { save(track) }
@@ -167,7 +203,7 @@ internal object ReplicaSync {
             failed > 0 -> "$failed transfer(s) still need sync. $reason"
             waiting > 0 -> "Some selections have no audio yet. Check the songs in the room, then sync again."
             else -> "Sync complete · $count catalog entries · $copied new copies."
-        } + if (listensFailed) " Listens will retry next sync." else ""
+        } + if (listensFailed == true) " Listens will retry next sync." else ""
     }
 
     private fun uploadListens(room: Room, library: PhoneLibrary) {

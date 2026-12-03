@@ -1568,53 +1568,111 @@ class RoomActivity : Activity() {
                              tracks: () -> List<JSONObject>): View {
         val library = PhoneLibrary.get(this, target.replicaId)
         val control = if (iconOnly) ui.iconButton("", Mark.BOOKMARK) {} else ui.button("") {}
+        fun selection() = library.collections(id).firstOrNull()
         fun bind() {
-            val selection = library.collections().firstOrNull { it.id == id }
-            val saved = selection != null
-            val label = if (saved) "Offline save options" else "Save on this phone"
+            val selected = selection()
+            val label = if (selected != null) "Offline save options" else "Save on this phone"
             if (control is ImageButton) {
                 control.contentDescription = label
                 control.tooltipText = label
-                control.isSelected = saved
+                control.isSelected = selected != null && selected.saved > 0
             } else (control as Button).text = label
-            control.setOnClickListener {
-                fun apply() {
-                    control.isEnabled = false
-                    load({
-                        if (saved) {
-                            library.removeCollection(id)
-                            library.pruneSelected(library.mixKeys(false))
-                        } else {
-                            val members = tracks()
-                            require(members.isNotEmpty()) { "No songs available to save." }
-                            library.saveCollection(id, title, members)
-                        }
-                    }, offlineOk = saved, finished = { control.isEnabled = true }) {
-                        if (!saved) sync(target, library, explicit = true)
-                        if (screen == Screen.SONGS && catalogPage.collection != null && saved) onBackPressed()
-                        else bind()
-                    }
-                }
-                if (selection != null) {
-                    val current = library.collections().firstOrNull { it.id == id }
-                    if (current == null) { bind(); return@setOnClickListener }
-                    val style = SongDetailsStyle(ui)
-                    val body = style.column()
-                    val dialog = style.dialog(this, title, body, closeLabel = "Keep", compact = true)
-                    body.addView(ui.label("${current.saved} of ${current.total} ready on this phone."))
-                    body.addView(ui.button("Stop keeping offline") { dialog.dismiss(); apply() })
-                    dialog.show()
-                } else if (library.enabled) apply()
-                else AlertDialog.Builder(this).setTitle("Enable offline music?")
-                    .setMessage("Allow offline sync in the room’s Devices settings to save this collection and the weekly mix.")
-                    .setNegativeButton("Cancel", null).setPositiveButton("Enable and save") { _, _ ->
-                        library.fullLibrary = false
-                        library.local = false
-                        library.enabled = true
-                        apply()
-                    }.show()
+        }
+        fun forget() {
+            load({
+                library.removeCollection(id)
+                library.pruneSelected(library.mixKeys(false))
+            }, offlineOk = true) {
+                if (screen == Screen.SONGS && catalogPage.collection != null) onBackPressed() else bind()
             }
         }
+        fun save(accepted: () -> Unit) {
+            control.isEnabled = false
+            val saveScreen = generation
+            message("Checking offline access…")
+            load({
+                try {
+                    library.bind(target.get("/api/replica/identity").getString("collection"))
+                } catch (error: Exception) {
+                    val reason = error.message ?: "Reconnect to your room and try again."
+                    library.options.edit().putString("status", reason).apply()
+                    runOnUiThread {
+                        if (!isDestroyed && room?.id == target.id && generation != saveScreen)
+                            message("Could not save $title. $reason")
+                    }
+                    throw error
+                }
+                if (selection() == null) {
+                    val members = tracks()
+                    require(members.isNotEmpty()) { "No songs available to save." }
+                    library.saveCollection(id, title, members)
+                } else library.prioritizeCollection(id)
+                if (!library.enabled) {
+                    library.fullLibrary = false
+                    library.local = false
+                    library.enabled = true
+                }
+                OfflineTransfers.schedule(target, library)
+                OfflineTransfers.enqueue(target, library, explicit = true)
+            }, finished = { control.isEnabled = true }, failed = { error ->
+                AlertDialog.Builder(this).setTitle("Offline save blocked")
+                    .setMessage(error.message ?: "Reconnect to your room and try again.")
+                    .setPositiveButton("Close", null).show()
+            }) {
+                message()
+                bind()
+                accepted()
+            }
+        }
+        fun options() {
+            val style = SongDetailsStyle(ui)
+            val body = style.column()
+            val dialog = style.dialog(this, title, body, compact = true)
+            val ready = ui.label("")
+            val status = ui.label("", 14f, ui.secondary)
+            val retrySave = ui.button("Retry download") {
+                dialog.dismiss()
+                save { control.performClick() }
+            }
+            body.addView(ready)
+            body.addView(status)
+            body.addView(retrySave)
+            body.addView(ui.button("Stop keeping offline") { dialog.dismiss(); forget() })
+            fun render() {
+                val current = selection() ?: return
+                val pending = current.saved < current.total
+                ready.text = "${current.saved} of ${current.total} ready on this phone."
+                val detail = if (ReplicaSync.busy) ReplicaSync.progress else library.options.getString("status", "")
+                status.text = if (current.saved == 0) "Nothing to play offline yet. ${detail.orEmpty()}" else detail
+                status.visibility = if (pending) View.VISIBLE else View.GONE
+                retrySave.visibility = if (pending) View.VISIBLE else View.GONE
+                bind()
+            }
+            val update: () -> Unit = { runOnUiThread { if (dialog.isShowing) render() } }
+            val statusChange = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+                if (key == "status") update()
+            }
+            dialog.setOnDismissListener {
+                library.unobserve(update)
+                library.options.unregisterOnSharedPreferenceChangeListener(statusChange)
+            }
+            dialog.show()
+            library.observe(update)
+            library.options.registerOnSharedPreferenceChangeListener(statusChange)
+            render()
+        }
+        control.setOnClickListener {
+            if (selection() != null) options()
+            else if (library.enabled) save(::options)
+            else AlertDialog.Builder(this).setTitle("Save on this phone?")
+                .setMessage("Save this playlist over unmetered Wi-Fi. You can play each song as soon as it is ready.")
+                .setNegativeButton("Cancel", null).setPositiveButton("Enable and save") { _, _ -> save(::options) }.show()
+        }
+        val refresh: () -> Unit = { control.post { if (control.isAttachedToWindow) bind() }; Unit }
+        control.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view: View) { library.observe(refresh); bind() }
+            override fun onViewDetachedFromWindow(view: View) { library.unobserve(refresh) }
+        })
         bind()
         return control
     }

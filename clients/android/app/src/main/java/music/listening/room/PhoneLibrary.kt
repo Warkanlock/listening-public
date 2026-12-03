@@ -133,6 +133,37 @@ internal class PhoneLibrary private constructor(val app: Context, val device: St
         }
     }
 
+    val selectionRevision = java.util.concurrent.atomic.AtomicLong()
+
+    fun pendingRefs() = readableDatabase.rawQuery("""SELECT m.ref FROM members m
+        JOIN collections c ON c.id=m.collection LEFT JOIN songs s ON s.key=m.song WHERE s.hash IS NULL
+        ORDER BY c.rowid DESC, m.position""", null).use { rows ->
+        buildSet { while (rows.moveToNext()) add(rows.getString(0)) }
+    }
+
+    // New and retried collections use the newest rowid, including after process restart.
+    fun prioritizeCollection(id: String) = write { db ->
+        db.execSQL("INSERT OR REPLACE INTO collections SELECT id,title FROM collections WHERE id=?", arrayOf(id))
+    }.also { selectionRevision.incrementAndGet() }
+
+    /** A room can reuse a numerical ref. Preserve a member's stable key once known. */
+    fun selectOriginal(track: JSONObject, round: String): Boolean {
+        val ref = AUDIO_REF.matchEntire(track.optString("audio"))?.let(::audioRef) ?: return false
+        val key = track.getString("key")
+        val match = """ref=? AND (song=? OR (song IS NULL AND title=? COLLATE NOCASE
+            AND (artist='' OR artist=? COLLATE NOCASE)))"""
+        val args = arrayOf(ref, key, track.getString("title"), track.optString("artist"))
+        val selected = write { db ->
+            if (!db.rawQuery("SELECT 1 FROM members WHERE $match LIMIT 1", args).use { it.moveToFirst() })
+                return@write false
+            db.execSQL("UPDATE members SET song=? WHERE $match", arrayOf(key, *args))
+            catalogPage(org.json.JSONArray().put(track), round)
+            true
+        }
+        if (selected && has(track.getJSONObject("original").getString("hash"))) changed()
+        return selected
+    }
+
     fun saveCollection(id: String, title: String, tracks: List<JSONObject>) = write { db ->
         db.execSQL("INSERT OR REPLACE INTO collections VALUES(?,?)", arrayOf(id, title))
         db.delete("members", "collection=?", arrayOf(id))
@@ -141,7 +172,7 @@ internal class PhoneLibrary private constructor(val app: Context, val device: St
                 arrayOf(id, index, track.getString("ref"), track.getString("title"), track.optString("artist")))
         }
         resolveMembers(db)
-    }.also { changed() }
+    }.also { selectionRevision.incrementAndGet(); changed() }
 
     private fun resolveMembers(db: SQLiteDatabase) {
         db.execSQL("""UPDATE members SET song=(SELECT s.key FROM catalog_refs r JOIN songs s ON s.key=r.song WHERE r.ref=members.ref
@@ -156,9 +187,10 @@ internal class PhoneLibrary private constructor(val app: Context, val device: St
         resolveMembers(db)
     }.also { weeklySelection = null }
 
-    fun collections() = readableDatabase.rawQuery("""SELECT c.id,c.title,count(m.position),count(s.hash)
+    fun collections(id: String? = null) = readableDatabase.rawQuery("""SELECT c.id,c.title,count(m.position),count(s.hash)
         FROM collections c LEFT JOIN members m ON m.collection=c.id LEFT JOIN songs s ON s.key=m.song
-        GROUP BY c.id ORDER BY c.title COLLATE NOCASE""", null).use { rows ->
+        ${if (id == null) "" else "WHERE c.id=?"}
+        GROUP BY c.id ORDER BY c.title COLLATE NOCASE""", id?.let { arrayOf(it) }).use { rows ->
         buildList { while (rows.moveToNext()) add(SavedCollection(rows.getString(0), rows.getString(1), rows.getInt(2), rows.getInt(3))) }
     }
 
@@ -176,7 +208,7 @@ internal class PhoneLibrary private constructor(val app: Context, val device: St
     fun removeCollection(id: String) = write { db ->
         db.delete("members", "collection=?", arrayOf(id))
         db.delete("collections", "id=?", arrayOf(id))
-    }.also { changed() }
+    }.also { selectionRevision.incrementAndGet(); changed() }
 
     private val playingHashes = mutableMapOf<String, Int>()
 

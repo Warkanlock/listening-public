@@ -84,6 +84,65 @@ class OfflineLibraryTest {
         } finally { server.shutdown() }
     }
 
+    @Test fun selectedSongIsPlayableBeforeCatalogScanEvenWhenTheConnectionDrops() {
+        library.enabled = true
+        library.fullLibrary = false
+        val last = JSONObject(member.toString()).put("ref", "9000")
+        library.saveCollection("train", "Train", listOf(last, last))
+        val recording = JSONObject(track.toString()).put("id", 9000).put("audio", "/api/audio/9000")
+        val page = JSONObject().put("collection", "a".repeat(32)).put("next", "requests-0")
+            .put("tracks", JSONArray().put(recording))
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(MockResponse().setBody(page.toString()))
+            server.enqueue(MockResponse().setBody(Buffer().write(bytes)))
+            val origin = server.url("/").toString().removeSuffix("/")
+            val room = Room(origin, device, "fixture", RoomNetwork(app, origin))
+            ReplicaSync.run(room, library) { library.has(hash) }
+            assertEquals("/api/replica?cursor=tracks-8999", server.takeRequest().path)
+            assertEquals("/api/replica/audio/9000", server.takeRequest().path)
+            assertEquals(2, server.requestCount)
+            assertEquals(listOf(hash, hash), library.collectionTracks("train").map { it.getString("local_hash") })
+            assertArrayEquals(bytes, library.stream(hash).use { it.readBytes() })
+        } finally { server.shutdown() }
+    }
+
+    @Test fun retryingAnotherPlaylistTakesPriorityAfterTheCurrentOriginal() {
+        library.enabled = true
+        library.fullLibrary = false
+        fun memberAt(n: Int) = JSONObject(member.toString()).put("ref", n.toString())
+        library.saveCollection("train", "Train", listOf(memberAt(3)))
+        library.saveCollection("backlog", "Backlog", listOf(memberAt(1), memberAt(2)))
+        val songs = JSONArray()
+        val audio = (1..3).associateWith { byteArrayOf(it.toByte()) }
+        for ((id, body) in audio) {
+            val digest = MessageDigest.getInstance("SHA-256").digest(body).joinToString("") { "%02x".format(it) }
+            songs.put(JSONObject(track.toString()).put("key", "track:$id").put("id", id).put("audio", "/api/audio/$id")
+                .put("original", JSONObject().put("hash", digest).put("size", body.size).put("suffix", ".mp3")))
+        }
+        val copies = mutableListOf<Int>()
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                if (path.startsWith("/api/replica?")) return MockResponse().setBody(JSONObject()
+                    .put("collection", "a".repeat(32)).put("next", "").put("tracks", songs).toString())
+                val id = path.removePrefix("/api/replica/audio/").toIntOrNull() ?: return MockResponse().setResponseCode(404)
+                if (id == 1) library.prioritizeCollection("train")
+                copies.add(id)
+                return MockResponse().setBody(Buffer().write(audio.getValue(id)))
+            }
+        }
+        server.start()
+        try {
+            val origin = server.url("/").toString().removeSuffix("/")
+            assertTrue(ReplicaSync.run(Room(origin, device, "fixture", RoomNetwork(app, origin)), library) { false })
+            assertEquals(listOf(1, 3, 2), copies)
+            assertEquals(1, library.collections("train").single().saved)
+        } finally { server.shutdown() }
+    }
+
     @Test fun upgradesVersionTwoWithoutLosingSavedAudioOrPendingListens() {
         library.store(bytes.inputStream(), hash, bytes.size.toLong(), ".mp3", track, "round")
         library.enabled = true
