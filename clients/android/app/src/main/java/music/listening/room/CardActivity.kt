@@ -34,7 +34,7 @@ import java.util.concurrent.Executors
 private data class CardEntry(val id: String, val name: String, val folder: Boolean) {
     val playlist get() = !folder && name.endsWith(".m3u8")
     val title get() = if (folder) name else name.substringBeforeLast('.', name)
-        .replace(Regex(""" \[([a-f0-9]{20}|[a-f0-9]{64})\]( \(\d+\))?$"""), "")
+        .replace(Regex("""(?: \[mp3-[a-f0-9]{64}\])? \[([a-f0-9]{20}|[a-f0-9]{64})\]( \(\d+\))?$"""), "")
 }
 
 /** A recycled local list and an independent transport that can resume before a folder scan finishes. */

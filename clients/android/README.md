@@ -24,6 +24,8 @@ A magnet identifies a playlist that follows a source. The label identifies Spoti
 
 Open **Device files** and select a music folder on internal or removable storage. Choose a file or saved playlist to listen without a connection. To save room songs into a music folder, open **Device files → Save for offline** and connect to the room over Wi-Fi. The app can use a private VPN carried over Wi-Fi. If the saved hostname is unreachable, choose **Wi-Fi address or invitation** and enter the room’s local URL including its port. A paired phone verifies the room before reusing its device credential. Reopen the same playlist to resume a transfer or pick up newer tracks.
 
+**Save format → MP3** keeps existing MP3s byte-for-byte and converts other formats to 192 kbps MP3 on the phone. Tap a playlist, choose **Save to card**, and keep the save screen open until the app says it’s ready. Repeat for each playlist you want. Open **Device files → Saved playlists** to play them offline. Playlists can share the same saved track on the card.
+
 Existing Listening installations update in place. The old Listening Offline app has its own app ID. If you used it, open the same music folder in **Device files** and pair the unified app with a fresh room invitation. You can keep the old app installed while you check access to your files.
 
 ### Stream from your room

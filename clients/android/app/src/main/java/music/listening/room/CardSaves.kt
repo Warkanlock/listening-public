@@ -13,7 +13,15 @@ import java.io.InputStream
 import java.security.MessageDigest
 
 internal data class SavedPlaylist(val key: String, val name: String, val available: Int)
-internal data class SaveTrack(val url: String, val label: String, val seconds: Double)
+internal data class SaveTrack(val url: String, val title: String, val artist: String, val album: String,
+                              val seconds: Double) {
+    val label get() = listOf(artist, title).filter(String::isNotBlank).joinToString(" - ")
+
+    companion object {
+        fun from(row: JSONObject) = SaveTrack(row.getString("audio"), row.getString("title"),
+            row.optString("artist"), row.optString("album"), row.optDouble("duration", 0.0))
+    }
+}
 
 internal class CardSaveOperation {
     @Volatile var cancelled = false
@@ -46,7 +54,7 @@ internal class CardSaves(private val resolver: ContentResolver, private val tree
         ?: throw IOException("Could not create the Saved playlists folder on this card.")
     private val files = children(folder).associateBy { it.name }.toMutableMap()
 
-    fun save(room: Room, playlist: SavedPlaylist, tracks: List<SaveTrack>, profile: MobileAudio,
+    fun save(room: Room, playlist: SavedPlaylist, tracks: List<SaveTrack>, profile: CardFormat,
              progress: (Int) -> Unit) {
         val saved = mutableMapOf<String, String>()
         val names = tracks.mapIndexed { index, track ->
@@ -83,29 +91,45 @@ internal class CardSaves(private val resolver: ContentResolver, private val tree
         return AudioIdentity(sha, extension, bytes)
     }
 
-    private fun saveTrack(room: Room, track: SaveTrack, profile: MobileAudio): String {
+    private fun saveTrack(room: Room, track: SaveTrack, profile: CardFormat,
+                          wire: MobileAudio = profile.source, originalSha: String? = null, checkOriginal: () -> Unit = {}): String {
         operation.check()
         scratch.mkdirs()
-        val stamp = key(room.cardOrigin + room.id + track.url + profile.wire)
+        val stamp = key(room.cardOrigin + room.id + track.url + wire.wire)
         val part = File(scratch, "$stamp.part")
         val tag = File(scratch, "$stamp.etag")
         val old = if (part.length() > 0 && tag.isFile) tag.readText() else ""
-        val audioUrl = room.audioUrl(track.url, profile)
+        val audioUrl = room.audioUrl(track.url, wire)
         val url = audioUrl + (if ('?' in audioUrl) "&" else "?") + "save=1"
         val request = Request.Builder().url(url).header("Cookie", room.cookieHeader)
             .header("Accept-Encoding", "identity").build()
 
-        val expected = room.network.newCall(request.newBuilder().header("Range", "bytes=0-0").build())
+        fun probe() = room.network.newCall(request.newBuilder().header("Range", "bytes=0-0").build())
             .execute().use { response ->
                 val size = response.header("Content-Range")?.let { probeRange.matchEntire(it) }
                     ?.groupValues?.get(1)?.toLongOrNull() ?: 0L
                 identity(response, size)
             }
 
+        val expected = probe()
+
+        // Include the embedded metadata in the identity, so a catalog correction reaches the card.
+        fun conversionKey(sha: String) = key(org.json.JSONArray(listOf(sha, track.title, track.artist, track.album)).toString())
+
         fun reused(audio: AudioIdentity): String? {
-            val file = files.values.firstOrNull { it.name.endsWith("[${audio.sha}]${audio.extension}") } ?: return null
-            if (resolver.openInputStream(file.uri)?.use(::hash) != audio.sha)
+            val mp3 = profile == CardFormat.Mp3
+            val extension = if (mp3) ".mp3" else audio.extension
+            val direct = files.values.firstOrNull { it.name.endsWith("[${audio.sha}]$extension") }
+            val file = if (!mp3 || direct != null && resolver.openFileDescriptor(direct.uri, "r")?.use { Mp3Encoder.isMp3(it.fileDescriptor) } == true)
+                direct
+            else {
+                val match = conversionKey(originalSha ?: audio.sha)
+                files.values.firstOrNull { convertedName.find(it.name)?.groupValues?.get(1) == match }
+            } ?: return null
+            val checksum = if (file == direct) audio.sha else convertedName.find(file.name)!!.groupValues[2]
+            if (resolver.openInputStream(file.uri)?.use(::hash) != checksum)
                 throw IOException("A saved track changed. Move it out of Saved playlists and tap Retry.")
+            checkOriginal()
             part.delete()
             tag.delete()
             return file.name
@@ -139,21 +163,49 @@ internal class CardSaves(private val resolver: ContentResolver, private val tree
             }
         }
         if (audio != expected) reused(audio)?.let { return it }
-        val name = "${safe(track.label)} [${audio.sha}]${audio.extension}"
-        val published = publish(name, audio.sha) { output ->
-            part.inputStream().use { input ->
-                val chunk = ByteArray(128 * 1024)
-                while (true) {
+        val convert = profile == CardFormat.Mp3 && !part.inputStream().use { Mp3Encoder.isMp3(it.fd) }
+        val encoded = if (convert) File(scratch, "$stamp.encoding") else null
+        try {
+            if (encoded != null) {
+                try {
+                    Mp3Encoder.convert(part, encoded, track, operation)
+                } catch (error: UnsupportedCardAudio) {
                     operation.check()
-                    val count = input.read(chunk)
-                    if (count < 0) break
-                    output.write(chunk, 0, count)
+                    if (wire != MobileAudio.Original) throw error
+                    // Older phones can lack a decoder for a room original (for example ALAC).
+                    // The paired room already provides a verified, Android-decodable AAC rendition.
+                    return saveTrack(room, track, profile, MobileAudio.Aac, audio.sha, {
+                        if (probe() != audio) throw IOException("This track changed in the room. Tap Retry to save it.")
+                    }).also {
+                        part.delete()
+                        tag.delete()
+                    }
                 }
             }
+            checkOriginal()
+            val source = encoded ?: part
+            val checksum = encoded?.inputStream()?.use(::hash) ?: audio.sha
+            val extension = if (profile == CardFormat.Mp3) ".mp3" else audio.extension
+            val name = if (encoded != null)
+                "${safe(track.label)} [mp3-${conversionKey(originalSha ?: audio.sha)}] [$checksum].mp3"
+                else "${safe(track.label)} [$checksum]$extension"
+            val published = publish(name, checksum) { output ->
+                source.inputStream().use { input ->
+                    val chunk = ByteArray(128 * 1024)
+                    while (true) {
+                        operation.check()
+                        val count = input.read(chunk)
+                        if (count < 0) break
+                        output.write(chunk, 0, count)
+                    }
+                }
+            }
+            part.delete()
+            tag.delete()
+            return published.name
+        } finally {
+            encoded?.delete()
         }
-        part.delete()
-        tag.delete()
-        return published.name
     }
 
     private fun publish(name: String, checksum: String? = null, write: (java.io.OutputStream) -> Unit): DocumentFile {
@@ -196,6 +248,7 @@ internal class CardSaves(private val resolver: ContentResolver, private val tree
 
     companion object {
         private val probeRange = Regex("bytes 0-0/([0-9]+)")
+        private val convertedName = Regex(""" \[mp3-([a-f0-9]{64})\] \[([a-f0-9]{64})\]\.mp3$""")
         private val hashPattern = Regex("[a-f0-9]{64}")
         private val formats = setOf(".flac", ".m4a", ".aac", ".opus", ".ogg", ".mp3", ".wav")
 
@@ -223,8 +276,7 @@ internal class CardSaves(private val resolver: ContentResolver, private val tree
                 val rows = page.getJSONArray("tracks")
                 for (index in 0 until rows.length()) {
                     val row = rows.getJSONObject(index)
-                    val label = listOf(row.optString("artist"), row.getString("title")).filter(String::isNotBlank).joinToString(" - ")
-                    tracks += SaveTrack(row.getString("audio"), label, row.optDouble("duration", 0.0))
+                    tracks += SaveTrack.from(row)
                 }
             } while (rows.length() > 0 && tracks.size < page.getInt("total"))
             return tracks

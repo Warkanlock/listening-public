@@ -55,7 +55,7 @@ class CardSaveActivity : Activity() {
             visibility = if (camping) View.GONE else View.VISIBLE
         }
         invitation = ui.button("Wi-Fi address or invitation") { openPairing() }
-        format = ui.button(formatLabel()) { MobileAudio.choose(this) { format.text = formatLabel() } }.apply {
+        format = ui.button(formatLabel()) { CardFormat.choose(this) { format.text = formatLabel() } }.apply {
             visibility = View.GONE
         }
         sizes = ui.row(6).apply {
@@ -87,7 +87,7 @@ class CardSaveActivity : Activity() {
         tree = getSharedPreferences("card", MODE_PRIVATE).getString("tree", null)?.let(Uri::parse)
     }
 
-    private fun formatLabel() = "Mobile audio · " + MobileAudio.load(this).label
+    private fun formatLabel() = "Save format · " + CardFormat.load(this).label
 
     private fun paired(task: CardSaveOperation) =
         Room.load(this, homeWifi = true, onCall = task::register) ?: throw PairingRequired()
@@ -155,9 +155,7 @@ class CardSaveActivity : Activity() {
                 val rows = mix.getJSONArray("tracks")
                 val tracks = (0 until rows.length()).map { trackIndex ->
                     val row = rows.getJSONObject(trackIndex)
-                    val label = listOf(row.optString("artist"), row.getString("title"))
-                        .filter(String::isNotBlank).joinToString(" - ")
-                    SaveTrack(row.getString("audio"), label, row.optDouble("duration", 0.0))
+                    SaveTrack.from(row)
                 }
                 SavedPlaylist("hike-${plan.getString("id")}-$index", "Camping - ${mix.getString("name")}", tracks.size) to tracks
             }
@@ -186,7 +184,7 @@ class CardSaveActivity : Activity() {
         if (busy) return
         val selected = trip ?: return
         val card = writableFolder() ?: return
-        val profile = MobileAudio.load(this)
+        val profile = CardFormat.load(this)
         val total = selected.songCount
         status.text = "Saving 0 of $total…"
         work({ task ->
@@ -225,7 +223,7 @@ class CardSaveActivity : Activity() {
         playlist = choice
         action.visibility = View.GONE
         val card = writableFolder() ?: return
-        val profile = MobileAudio.load(this)
+        val profile = CardFormat.load(this)
         status.text = "Checking ${choice.name}…"
         work({ task ->
             CardSaves.tracks(paired(task), choice)
@@ -237,9 +235,10 @@ class CardSaveActivity : Activity() {
             val unique = tracks.distinctBy { it.url }
             val seconds = unique.sumOf { it.seconds.coerceAtLeast(0.0) }
             val unknown = unique.count { it.seconds <= 0 }
-            val megabytes = kotlin.math.ceil(seconds * profile.kbps / 8 / 1000).toInt()
+            val megabytes = kotlin.math.ceil(seconds * profile.source.kbps / 8 / 1000).toInt()
             val space = when {
-                profile.kbps == 0 -> "Original file sizes vary."
+                profile == CardFormat.Mp3 -> "Existing MP3s keep their original quality. Other songs are saved as 192 kbps MP3s."
+                profile.source.kbps == 0 -> "Original file sizes vary."
                 seconds == 0.0 -> "Size unavailable until the room prepares the audio."
                 unknown > 0 -> "About $megabytes MB for tracks with known durations, plus $unknown without an estimate."
                 else -> "About $megabytes MB before reusing saved tracks."
@@ -253,7 +252,7 @@ class CardSaveActivity : Activity() {
         }
     }
 
-    private fun save(card: Uri, choice: SavedPlaylist, tracks: List<SaveTrack>, profile: MobileAudio) {
+    private fun save(card: Uri, choice: SavedPlaylist, tracks: List<SaveTrack>, profile: CardFormat) {
         status.text = "Saving 0 of ${tracks.size}…"
         work({ task ->
             CardSaves(contentResolver, card, File(cacheDir, "card-transfers"), task)
@@ -270,6 +269,7 @@ class CardSaveActivity : Activity() {
     private fun <T> work(block: (CardSaveOperation) -> T, success: (T) -> Unit) {
         if (busy) return
         busy = true
+        status.keepScreenOn = true
         val task = CardSaveOperation()
         operation = task
         find.isEnabled = false
@@ -282,6 +282,7 @@ class CardSaveActivity : Activity() {
             runOnUiThread {
                 if (isDestroyed || isFinishing) return@runOnUiThread
                 busy = false
+                status.keepScreenOn = false
                 operation = null
                 find.isEnabled = true
                 invitation.isEnabled = true
