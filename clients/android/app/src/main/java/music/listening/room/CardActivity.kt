@@ -31,6 +31,8 @@ import java.util.Locale
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 
+internal const val OPEN_SAVED_PLAYLISTS = "open_saved_playlists"
+
 private data class CardEntry(val id: String, val name: String, val folder: Boolean) {
     val playlist get() = !folder && name.endsWith(".m3u8")
     val title get() = if (folder) name else name.substringBeforeLast('.', name)
@@ -43,6 +45,7 @@ class CardActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("card", MODE_PRIVATE) }
     private val io = Executors.newSingleThreadExecutor()
     private val folders = mutableListOf<CardEntry>()
+    private var openSavedFolder = false
     private var tree: Uri? = null
     private var controller: MediaController? = null
     private var future: ListenableFuture<MediaController>? = null
@@ -104,6 +107,7 @@ class CardActivity : Activity() {
 
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
+        openSavedFolder = intent.getBooleanExtra(OPEN_SAVED_PLAYLISTS, false)
         ui.theme.applyWindow(this, ui.paper)
         tree = prefs.getString("tree", null)?.let(Uri::parse)
         val body = ui.screen()
@@ -176,7 +180,7 @@ class CardActivity : Activity() {
             listedFolder = null
         }
         bookmark = tree?.let { CardBookmark.load(this, it) }
-        if (listedFolder == null && folders.isEmpty()) restoreFolder()
+        if (!openSavedFolder && listedFolder == null && folders.isEmpty()) restoreFolder()
         controls()
         connectController()
         showFolder()
@@ -388,6 +392,15 @@ class CardActivity : Activity() {
             runOnUiThread {
                 if (query !== signal || isDestroyed) return@runOnUiThread
                 result.onSuccess { (entries, queue, indices) ->
+                    if (openSavedFolder) {
+                        openSavedFolder = false
+                        val saved = entries.firstOrNull { it.folder && it.name == CARD_PLAYLIST_FOLDER }
+                        if (saved != null) {
+                            folders.add(saved)
+                            showFolder()
+                            return@onSuccess
+                        }
+                    }
                     listedFolder = parentId
                     songs = queue
                     songIndices = indices

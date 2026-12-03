@@ -15,7 +15,8 @@ Give the 480 × 800 Mudita Kompakt a readable music app with one main job per sc
 | Deep Dive and Weekly Discovery | Choose or request recommended recordings | Use one-column recording lists. Keep weekly editions, batch playback/download, review, and removal with their own playlist. |
 | Activities, Moods, Radio | Start one kind of mix or station | Each has a separate view. On E Ink, show a plain mood list and open the draggable map on demand. Keep radio source choices and controls. |
 | Catalogs, credits, artist, album, and song details | Inspect one source, recording, or related entity | Use readable rows and a small action area. Keep profiling, copy requests, and playlist links. |
-| Downloads | Act on the download queue | Place unresolved requests and their next action first. Group active jobs and recent copies separately. |
+| Downloads | Play music saved on this phone | Open saved MP3 playlists and device files directly in either connection state. Include saved replica collections when offline sync is enabled. |
+| Room download requests | Act on the room’s download queue | Place unresolved requests and their next action first. Group active jobs and recent copies separately. |
 | Device files and Save for offline | Play local files or choose something to copy | Preserve document picker grants and saved playback. Camping goes through a trip size, preview, and Save action. |
 | Now playing | Control the current song | Give artwork and metadata a clear area. Keep previous, play/pause, next, and access to queue visible. Position opens on request on E Ink. More holds details, favorites if unavailable on the main view, lyrics, shuffle, and output routing. |
 | Settings and Insights | Change one category of settings or inspect playback | Open focused categories for appearance, playback, offline sync, room connection, extensions, app updates, and playback diagnostics. |

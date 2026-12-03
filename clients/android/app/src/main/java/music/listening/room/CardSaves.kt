@@ -45,12 +45,14 @@ internal class CardSaveOperation {
     }
 }
 
+internal const val CARD_PLAYLIST_FOLDER = "Saved playlists"
+
 internal class CardSaves(private val resolver: ContentResolver, private val tree: Uri, private val scratch: File,
                          private val operation: CardSaveOperation) {
     private data class DocumentFile(val uri: Uri, val name: String)
     private val root = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-    private val folder = children(root).firstOrNull { it.name == "Saved playlists" }?.uri
-        ?: DocumentsContract.createDocument(resolver, root, Document.MIME_TYPE_DIR, "Saved playlists")
+    private val folder = children(root).firstOrNull { it.name == CARD_PLAYLIST_FOLDER }?.uri
+        ?: DocumentsContract.createDocument(resolver, root, Document.MIME_TYPE_DIR, CARD_PLAYLIST_FOLDER)
         ?: throw IOException("Could not create the Saved playlists folder on this card.")
     private val files = children(folder).associateBy { it.name }.toMutableMap()
 
