@@ -44,8 +44,7 @@ class CardActivity : Activity() {
     private val cardChange = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
         if (savedOnly) { list.removeCallbacks(reload); list.postDelayed(reload, 350) }
     }
-    private fun selectedTree() = (if (savedOnly) prefs.getString("saved_browse_tree", null) ?: prefs.getString("sd_tree", null) else null)
-        ?.let(Uri::parse) ?: prefs.getString("tree", null)?.let(Uri::parse)
+    private fun selectedTree() = if (savedOnly) CardPlaylistStorage.savedTree(prefs) else prefs.getString("tree", null)?.let(Uri::parse)
     private var tree: Uri? = null
     private var controller: MediaController? = null
     private var future: ListenableFuture<MediaController>? = null
@@ -59,6 +58,7 @@ class CardActivity : Activity() {
     private var loadingPlaylist = false
     private lateinit var heading: TextView
     private lateinit var status: TextView
+    private lateinit var problem: RoomProblemView
     private lateinit var list: ListView
     private lateinit var playingBar: NowPlayingBar
     private lateinit var start: Button
@@ -101,7 +101,7 @@ class CardActivity : Activity() {
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) = controls()
         override fun onPlayerError(error: PlaybackException) {
-            showStatus("Could not play this file. Check the card or choose another song.")
+            showProblem("Couldn’t play this song", "Check that the card is inserted or choose another song.")
         }
     }
 
@@ -132,6 +132,8 @@ class CardActivity : Activity() {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         body.addView(status)
+        problem = RoomProblemView(this, ui)
+        body.addView(problem)
         list = ui.listView().apply {
             if (ui.eInk) {
                 overScrollMode = View.OVER_SCROLL_NEVER
@@ -190,7 +192,9 @@ class CardActivity : Activity() {
         io.execute {
             try { action() } catch (error: Exception) {
                 runOnUiThread {
-                    if (!isDestroyed && !isFinishing) showStatus(error.message ?: "Could not access playlist listen history.")
+                    if (!isDestroyed && !isFinishing)
+                        showProblem("Couldn’t open listen history", "Try opening playlist listen sync again.",
+                            Entry("Open listen sync") { showListenSync() })
                 }
             }
         }
@@ -247,7 +251,17 @@ class CardActivity : Activity() {
         }
     }
 
+    private fun showProblem(title: String, detail: String, recovery: Entry? = null) {
+        status.visibility = View.GONE
+        problem.show(title, detail, recovery)
+    }
+
+    private fun folderProblem(detail: String) {
+        showProblem("Music folder unavailable", detail, Entry("Choose folder") { chooseFolder() })
+    }
+
     private fun showStatus(message: String) {
+        problem.clear()
         status.text = message
         status.visibility = if (message.isEmpty()) View.GONE else View.VISIBLE
     }
@@ -264,7 +278,7 @@ class CardActivity : Activity() {
                     ready.addListener(listener)
                     pendingPlay?.invoke(ready)
                 } else if (pendingPlay != null) {
-                    showStatus("The card player could not start. Reopen the app to try again.")
+                    showProblem("Couldn’t start the player", "Tap a song to try playing from this card again.")
                 }
                 pendingPlay = null
                 controls()
@@ -313,7 +327,7 @@ class CardActivity : Activity() {
         if (request != 1 || result != RESULT_OK) return
         val uri = data?.data ?: return
         if (uri.authority != "com.android.externalstorage.documents") {
-            showStatus("Choose a Music folder in local storage or on the SD card.")
+            folderProblem("Choose a Music folder in local storage or on the SD card.")
             return
         }
         try {
@@ -338,7 +352,7 @@ class CardActivity : Activity() {
             controls()
             showFolder()
         } catch (_: SecurityException) {
-            showStatus("Select the folder again to allow read access.")
+            folderProblem("Select the folder again to allow read access.")
         }
     }
 
@@ -384,10 +398,7 @@ class CardActivity : Activity() {
         query = signal
         io.execute {
             val result = runCatching {
-                val children = readFolder(root, parentId, signal)
-                val entries = if (savedOnly && parentId.substringAfterLast(':').substringAfterLast('/') != CARD_PLAYLIST_FOLDER) {
-                    children.firstOrNull { it.folder && it.name == CARD_PLAYLIST_FOLDER }?.let { readFolder(root, it.id, signal) }.orEmpty()
-                } else children
+                val entries = readFolder(root, parentId, signal, playlists = savedOnly)
                 val audio = entries.filterNot { it.folder || it.playlist }
                 val queue = audio.map {
                     val uri = DocumentsContract.buildDocumentUriUsingTree(root, it.id)
@@ -416,15 +427,17 @@ class CardActivity : Activity() {
                     songIndices = emptyMap()
                     updateList(emptyList())
                     controls()
-                    showStatus("Folder unavailable. Insert the card or select the Music folder again.")
+                    folderProblem("Insert the card or select its Music folder again.")
                 }
             }
         }
     }
 
-    private fun readFolder(root: Uri, parent: String, signal: CancellationSignal) =
-        CardPlaylistStorage.entries(contentResolver, root, parent, signal)
-            .sortedWith(compareBy<CardEntry> { !it.folder }.thenBy { !it.playlist }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+    private fun readFolder(root: Uri, parent: String, signal: CancellationSignal, playlists: Boolean = false): List<CardEntry> {
+        val entries = if (playlists) CardPlaylistStorage.playlistEntries(contentResolver, root, parent, signal)
+            else CardPlaylistStorage.entries(contentResolver, root, parent, signal)
+        return entries.sortedWith(compareBy<CardEntry> { !it.folder }.thenBy { !it.playlist }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+    }
 
     private fun playlistItems(root: Uri, entry: CardEntry, entries: List<CardEntry>): List<MediaItem> {
         val marker = entry.marker ?: return emptyList()
@@ -450,15 +463,21 @@ class CardActivity : Activity() {
         loadingPlaylist = true
         controls()
         io.execute {
-            val queue = runCatching { playlistItems(root, entry, entries) }.getOrDefault(emptyList())
+            val result = runCatching { playlistItems(root, entry, entries) }
             runOnUiThread {
                 loadingPlaylist = false
                 if (isDestroyed || isFinishing) return@runOnUiThread
                 if (folderId == listedFolder && root == tree) {
-                    if (queue.isEmpty()) showStatus("No saved songs from this playlist are on the card.")
-                    else {
-                        resumeQueueId = null
-                        startPlayback { it.setMediaItems(queue, 0, 0) }
+                    result.onSuccess { queue ->
+                        if (queue.isEmpty()) showStatus("No saved songs from this playlist are on the card.")
+                        else {
+                            showStatus("")
+                            resumeQueueId = null
+                            startPlayback { it.setMediaItems(queue, 0, 0) }
+                        }
+                    }.onFailure {
+                        showProblem("Couldn’t open playlist", "Check that the card is inserted and the playlist file is readable.",
+                            Entry("Retry") { openPlaylist(entry) })
                     }
                 }
                 controls()

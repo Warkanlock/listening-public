@@ -125,8 +125,7 @@ internal fun RoomActivity.showApkUpdate() {
     fun showAvailable(apk: ReleaseApk, error: String? = null) {
         if (!visible()) return
         status.removeAllViews()
-        status.addView(ui.label(error ?: "Version ${apk.version} is available."))
-        status.addView(ui.button("Update and install", solid = true) {
+        fun downloadUpdate() {
             status.removeAllViews()
             status.addView(style.progress("Downloading and verifying version ${apk.version}…"))
             val download = ApkTransfer(applicationContext, apk)
@@ -161,7 +160,15 @@ internal fun RoomActivity.showApkUpdate() {
                     }
                 }
             }
-        })
+        }
+        if (error == null) {
+            status.addView(ui.label("Version ${apk.version} is available."))
+            status.addView(ui.button("Update and install", solid = true, action = ::downloadUpdate))
+        } else {
+            status.addView(RoomProblemView(this, ui).apply {
+                show("Update interrupted", error, Entry("Try again", open = ::downloadUpdate))
+            })
+        }
     }
 
     val request = Request.Builder().url("https://api.github.com/repos/$RELEASE_REPO/releases/latest")
@@ -184,10 +191,9 @@ internal fun RoomActivity.showApkUpdate() {
                 when (result) {
                     is ApkUpdate.Current -> status.addView(label("No newer APK is available. The latest release is ${result.version}."))
                     is ApkUpdate.Available -> showAvailable(result.apk)
-                    is ApkUpdate.Unavailable -> {
-                        status.addView(label(result.message))
-                        status.addView(button("Retry", action = ::checkForUpdate))
-                    }
+                    is ApkUpdate.Unavailable -> status.addView(RoomProblemView(this@showApkUpdate, ui).apply {
+                        show("Update check unavailable", result.message, Entry("Retry", open = ::checkForUpdate))
+                    })
                 }
             }
         }

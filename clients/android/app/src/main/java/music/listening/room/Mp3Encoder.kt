@@ -179,7 +179,7 @@ internal object Mp3Encoder {
             for ((id, value) in listOf("TIT2" to track.title, "TPE1" to track.artist, "TALB" to track.album)) {
                 if (value.isNotBlank()) tags.id3tag_set_textinfo_ucs2(flags, id, "\uFEFF" + value.take(256))
             }
-            if (lame.lame_init_params(flags) < 0) throw IOException("Could not initialize the MP3 encoder.")
+            if (lame.lame_init_params(flags) < 0) throw UserFacingProblem("Could not initialize the MP3 encoder.")
         }
 
         private fun sample(buffer: ByteBuffer): Int = when (encoding) {
@@ -220,7 +220,7 @@ internal object Mp3Encoder {
         }
 
         private fun emit(count: Int) {
-            if (count < 0) throw IOException("MP3 encoding failed. Tap Retry to try again.")
+            if (count < 0) throw UserFacingProblem("MP3 encoding failed. Retry the save.")
             output.write(encoded, 0, count)
         }
 

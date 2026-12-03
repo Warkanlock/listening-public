@@ -13,6 +13,7 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.Executors
 
+internal const val RESTORE_PLAYLIST_ACCESS = "restore_playlist_access"
 internal const val OPEN_CAMPING = "open_camping"
 
 class CardSaveActivity : Activity() {
@@ -33,10 +34,12 @@ class CardSaveActivity : Activity() {
     private var statusKey: String? = null
     private var choosingFolder = false
     private val statusListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key != null && key == statusKey) status.text = transferStatus.getString(key, "")
+        val id = statusKey
+        if (id != null && (key == id || key == "failed/$id" || key == "pair/$id" || key == "saving/$id")) renderTransferStatus()
     }
     private var operation: CardSaveOperation? = null
     private lateinit var status: TextView
+    private lateinit var problem: RoomProblemView
     private lateinit var find: Button
     private lateinit var invitation: Button
     private lateinit var format: Button
@@ -66,6 +69,7 @@ class CardSaveActivity : Activity() {
         val layout = ui.column(6)
         frame.addView(ui.scroll(layout), LinearLayout.LayoutParams(-1, 0, 1f))
         val instructions = when {
+            directSave && selected != null -> "Save MP3s from ${selected.name} to your microSD card."
             selected != null -> "Save ${selected.available} playable ${if (selected.available == 1) "song" else "songs"} from ${selected.name} to your Music folder over Wi-Fi."
             camping -> "Choose a song count to preview mixes you can save for your trip."
             else -> "Connect on home Wi-Fi to choose a playlist to save."
@@ -74,6 +78,8 @@ class CardSaveActivity : Activity() {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         layout.addView(status)
+        problem = RoomProblemView(this, ui)
+        layout.addView(problem)
         find = ui.button("Connect over Wi-Fi", true) { findRoom() }.apply {
             visibility = if (camping) View.GONE else View.VISIBLE
         }
@@ -99,7 +105,7 @@ class CardSaveActivity : Activity() {
             layout.addView(list)
             layout.addView(find)
         }
-        layout.addView(invitation)
+        if (!directSave) layout.addView(invitation)
         if (!camping && selected == null) {
             layout.addView(ui.line())
             layout.addView(ui.button("Camping mode") {
@@ -121,7 +127,8 @@ class CardSaveActivity : Activity() {
             if (state == null) startCardTransfer(selected)
             else {
                 statusKey = tree?.let { CardPlaylistTransfer.statusKey(intent.getStringExtra(PLAYLIST_REPLICA)!!, selected.key, it) }
-                status.text = statusKey?.let { transferStatus.getString(it, null) } ?: "Choose a Music folder on your microSD card."
+                status.text = "Choose a Music folder on your microSD card."
+                renderTransferStatus()
             }
         } else if (intent.getBooleanExtra(BROWSE_PAIRED_ROOM, false)) findRoom()
     }
@@ -129,7 +136,25 @@ class CardSaveActivity : Activity() {
     override fun onStart() {
         super.onStart()
         transferStatus.registerOnSharedPreferenceChangeListener(statusListener)
-        statusKey?.let { status.text = transferStatus.getString(it, status.text.toString()) }
+        renderTransferStatus()
+    }
+
+    private fun renderTransferStatus() {
+        val id = statusKey ?: return
+        val detail = transferStatus.getString(id, null) ?: return
+        if (transferStatus.getBoolean("failed/$id", false)) {
+            status.visibility = View.GONE
+            action.visibility = View.GONE
+            val recovery = if (transferStatus.getBoolean("pair/$id", false)) Entry("Pair again") { openPairing() }
+                else Entry("Retry save") { requestedPlaylist?.let(::startCardTransfer) }
+            problem.show("Couldn’t finish playlist save", detail, recovery)
+        } else {
+            problem.clear()
+            status.text = detail
+            status.visibility = View.VISIBLE
+            action.text = "Refresh playlist"
+            action.visibility = if (transferStatus.getBoolean("saving/$id", false)) View.GONE else View.VISIBLE
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -141,11 +166,34 @@ class CardSaveActivity : Activity() {
         val card = writableFolder() ?: return
         getSharedPreferences("card", MODE_PRIVATE).edit().putString("sd_tree", card.toString()).remove("saved_browse_tree").apply()
         val replica = requireNotNull(intent.getStringExtra(PLAYLIST_REPLICA))
-        statusKey = CardPlaylistTransfer.statusKey(replica, choice.key, card)
-        status.text = "Starting the MP3 save…"
-        action.text = "Retry or refresh save"
-        startForegroundService(Intent(this, CardPlaylistTransfer::class.java).setData(card)
-            .putExtra("replica", replica).putExtra("key", choice.key).putExtra("name", choice.name))
+        val id = CardPlaylistTransfer.statusKey(replica, choice.key, card)
+        statusKey = id
+        if (CardPlaylistTransfer.isRunning(id)) {
+            renderTransferStatus()
+            return
+        }
+        fun start(allowMetered: Boolean) {
+            transferStatus.edit().putBoolean("failed/$id", false).putBoolean("saving/$id", true).putString(id, "Starting the MP3 save…").apply()
+            startForegroundService(Intent(this, CardPlaylistTransfer::class.java).setData(card)
+                .putExtra("replica", replica).putExtra("key", choice.key).putExtra("name", choice.name)
+                .putExtra("allow_metered", allowMetered))
+        }
+        fun waitForNetwork() {
+            CardPlaylistCatchup.schedule(this, replica, card, choice, immediate = true)
+            transferStatus.edit().putBoolean("failed/$id", false)
+                .putBoolean("saving/$id", false).putString(id, "Queued. Saving will start on an unmetered connection.").apply()
+        }
+        val connectivity = getSystemService(android.net.ConnectivityManager::class.java)
+        when {
+            connectivity.activeNetwork == null -> waitForNetwork()
+            connectivity.isActiveNetworkMetered -> AlertDialog.Builder(this)
+                .setTitle("Use data for this playlist?")
+                .setMessage("Saving these MP3s on your current connection may use your data allowance.")
+                .setPositiveButton("Use data") { _, _ -> start(allowMetered = true) }
+                .setNegativeButton("Wait for Wi-Fi") { _, _ -> waitForNetwork() }
+                .show()
+            else -> start(allowMetered = false)
+        }
     }
 
     private fun formatLabel() = "Save format · " + CardFormat.load(this).label
@@ -155,7 +203,8 @@ class CardSaveActivity : Activity() {
 
     private fun openPairing() {
         val pairing = Intent(this, RoomActivity::class.java)
-            .putExtra("home_wifi", true).putExtra("pair_only", true)
+            .putExtra("home_wifi", !directSave).putExtra("pair_only", true)
+        if (directSave) pairing.putExtra(RESTORE_PLAYLIST_ACCESS, intent.getStringExtra(PLAYLIST_REPLICA))
         if (requestedPlaylist != null) {
             startActivityForResult(pairing, CONNECT_FOR_PLAYLIST)
             return
@@ -177,7 +226,7 @@ class CardSaveActivity : Activity() {
         format.visibility = View.GONE
         list.removeAllViews()
         status.text = "Looking for the room on Wi-Fi…"
-        work({ task ->
+        work("Couldn’t load playlists", Entry("Retry") { findRoom() }, { task ->
             val room = paired(task)
             room.get("/api/overview").getJSONArray("playlists")
         }) { rows ->
@@ -209,7 +258,7 @@ class CardSaveActivity : Activity() {
         format.visibility = View.GONE
         list.removeAllViews()
         status.text = "Finding ready songs…"
-        work({ task ->
+        work("Couldn’t prepare trip", Entry("Retry") { makeTrip(count) }, { task ->
             val room = paired(task)
             val plan = room.get("/api/hiking?songs=$count")
             val mixes = plan.getJSONArray("mixes")
@@ -250,9 +299,9 @@ class CardSaveActivity : Activity() {
         val profile = CardFormat.load(this)
         val total = selected.songCount
         status.text = "Saving 0 of $total…"
-        work({ task ->
+        work("Couldn’t save trip", Entry("Retry save") { prepareTrip() }, { task ->
             val room = paired(task)
-            check(room.id == selected.roomId) { "The room changed. Choose a trip size to make a new preview." }
+            if (room.id != selected.roomId) throw UserFacingProblem("The room changed. Choose a trip size to make a new preview.")
             val saver = CardSaves(contentResolver, card, File(cacheDir, "card-transfers"), task)
             var previous = 0
             selected.mixes.forEach { (mix, tracks) ->
@@ -275,6 +324,9 @@ class CardSaveActivity : Activity() {
             (!directSave || CardPlaylistTransfer.isRemovableFolder(this, selected))) return selected
         if (choosingFolder) return null
         choosingFolder = true
+        problem.clear()
+        action.visibility = if (playlist != null || trip != null) View.VISIBLE else action.visibility
+        status.visibility = View.VISIBLE
         status.text = if (directSave) "Choose a Music folder on your microSD card."
             else "Choose Music on your microSD card or phone storage and allow write access."
         val picker = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
@@ -300,7 +352,7 @@ class CardSaveActivity : Activity() {
         val card = writableFolder() ?: return
         val profile = CardFormat.load(this)
         status.text = "Checking ${choice.name}…"
-        work({ task ->
+        work("Couldn’t open playlist", Entry("Retry") { prepare(choice) }, { task ->
             CardSaves.trackList(paired(task), choice).tracks
         }) { tracks ->
             if (tracks.isEmpty()) {
@@ -329,7 +381,7 @@ class CardSaveActivity : Activity() {
 
     private fun save(card: Uri, choice: SavedPlaylist, tracks: List<SaveTrack>, profile: CardFormat) {
         status.text = "Saving 0 of ${tracks.size}…"
-        work({ task ->
+        work("Couldn’t save playlist", Entry("Retry save") { prepare(choice) }, { task ->
             val room = paired(task)
             CardSaves(contentResolver, card, File(cacheDir, "card-transfers"), task)
                 .save(room, choice, tracks, profile) { done ->
@@ -343,9 +395,11 @@ class CardSaveActivity : Activity() {
         }
     }
 
-    private fun <T> work(block: (CardSaveOperation) -> T, success: (T) -> Unit) {
+    private fun <T> work(failureTitle: String, retry: Entry, block: (CardSaveOperation) -> T, success: (T) -> Unit) {
         if (busy) return
         busy = true
+        problem.clear()
+        status.visibility = View.VISIBLE
         status.keepScreenOn = true
         val task = CardSaveOperation()
         operation = task
@@ -367,25 +421,24 @@ class CardSaveActivity : Activity() {
                 action.isEnabled = true
                 for (index in 0 until sizes.childCount) sizes.getChildAt(index).isEnabled = true
                 outcome.onSuccess(success).onFailure { error ->
-                    status.text = if (task.cancelled) "Transfer paused."
-                        else error.message ?: "Could not save the playlist. Check Wi-Fi and the card."
-                    if (error is PairingRequired) {
-                        find.text = "Connect over Wi-Fi"
-                        AlertDialog.Builder(this).setTitle("Pair on home Wi-Fi")
-                            .setMessage("Enter your paired room’s Wi-Fi address or use a fresh invitation from Devices settings.")
-                            .setNegativeButton("Cancel", null)
-                            .setPositiveButton("Connect") { _, _ -> openPairing() }.show()
-                    } else if (playlist != null || trip != null) {
-                        action.text = "Retry save"
-                        action.visibility = View.VISIBLE
-                    } else if (camping) {
-                        status.text = "${status.text}\nChoose a trip size or change the Wi-Fi address below."
+                    if (task.cancelled) {
+                        status.text = "Transfer paused."
                     } else {
-                        find.text = "Retry"
+                        status.visibility = View.GONE
+                        val recovery = if (error is PairingRequired) Entry("Pair again") { openPairing() } else retry
+                        problem.show(failureTitle, cardProblemDetail(error), recovery)
                     }
                 }
             }
         }
+    }
+
+    private fun folderProblem(detail: String) {
+        status.visibility = View.GONE
+        problem.show("Can’t use this folder", detail, Entry("Choose folder") {
+            tree = null
+            writableFolder()
+        })
     }
 
     @Deprecated("Uses the platform folder picker and connection form")
@@ -393,11 +446,18 @@ class CardSaveActivity : Activity() {
         super.onActivityResult(request, result, data)
         if (request == PICK_FOLDER) choosingFolder = false
         if (result != RESULT_OK) return
+        if (request == CONNECT_FOR_PLAYLIST || request == CONNECT_FOR_TRIP) {
+            problem.clear()
+            status.visibility = View.VISIBLE
+        }
         if (request == CONNECT_FOR_PLAYLIST) {
-            val route = Room.load(this, homeWifi = true) ?: return
+            val route = Room.load(this, homeWifi = !directSave) ?: return
             if (route.replicaId == intent.getStringExtra(PLAYLIST_REPLICA)) {
                 if (directSave) requestedPlaylist?.let(::startCardTransfer)
                 else status.text = "Connected. Choose Save to Music folder to continue."
+            } else if (directSave) {
+                problem.show("Couldn’t resume playlist save", "Open the playlist again from its paired room.")
+                status.visibility = View.GONE
             } else {
                 // A fresh invitation can point at another room with the same playlist keys.
                 startActivity(Intent(this, CardSaveActivity::class.java).putExtra(BROWSE_PAIRED_ROOM, true))
@@ -420,23 +480,25 @@ class CardSaveActivity : Activity() {
         if (request != PICK_FOLDER) return
         val selected = data?.data ?: return
         if (selected.authority != "com.android.externalstorage.documents") {
-            status.text = "Choose a Music folder in local storage or on your SD card."
+            folderProblem("Choose a Music folder in local storage or on your SD card.")
             return
         }
         if (directSave && !CardPlaylistTransfer.isRemovableFolder(this, selected)) {
-            status.text = "Choose a folder on the removable microSD card to save this playlist."
+            folderProblem("Choose a folder on the removable microSD card to save this playlist.")
             return
         }
         try {
             contentResolver.takePersistableUriPermission(selected,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
             tree = selected
+            problem.clear()
+            status.visibility = View.VISIBLE
             getSharedPreferences("card", MODE_PRIVATE).edit().putString("tree", selected.toString()).apply {
                 if (directSave) putString("sd_tree", selected.toString())
             }.apply()
             if (directSave) playlist?.let(::startCardTransfer) else if (camping) prepareTrip() else playlist?.let(::prepare)
         } catch (_: SecurityException) {
-            status.text = "Select the folder again and allow write access."
+            folderProblem("Select the folder again and allow write access.")
         }
     }
 

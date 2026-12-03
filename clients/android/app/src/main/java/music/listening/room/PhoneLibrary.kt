@@ -25,6 +25,8 @@ internal class PhoneLibrary private constructor(val app: Context, val device: St
     var enabled: Boolean
         get() = options.getBoolean("enabled", false)
         set(value) { options.edit().putBoolean("enabled", value).apply() }
+    val needsCollectionVerification get() = enabled || options.contains("collection") || options.contains("card_history")
+
     var local: Boolean
         get() = enabled && options.getBoolean("local", true)
         set(value) { options.edit().putBoolean("local", value).apply() }
@@ -318,9 +320,9 @@ internal class PhoneLibrary private constructor(val app: Context, val device: St
     fun storageSummary(): String {
         val (count, bytes) = stats()
         val stored = when (count) {
-            0 -> "Synced library · 0 songs ready"
-            1 -> "Synced library · 1 song ready"
-            else -> "Synced library · $count songs ready"
+            0 -> "No songs in app storage"
+            1 -> "1 song ready"
+            else -> "$count songs ready"
         }
         val size = if (count == 0) "" else " · " + android.text.format.Formatter.formatShortFileSize(app, bytes)
         val selected = collections()

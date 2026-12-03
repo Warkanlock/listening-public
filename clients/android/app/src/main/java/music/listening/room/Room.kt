@@ -75,6 +75,29 @@ internal class Room(val origin: String, val id: String, private val token: Strin
             }
         }
 
+        /** An explicit playlist save starts on the user's working room route, including a VPN. */
+        fun connectForPlaylistSave(context: Context, replica: String, allowMetered: Boolean, onCall: (Call) -> Unit): Room {
+            val card = load(context, homeWifi = true, expectedReplica = replica) ?: throw PairingRequired()
+            val primary = load(context, expectedReplica = replica)
+            fun verified(pairing: Room, homeWifi: Boolean): Room {
+                val network = RoomNetwork(context, pairing.origin, homeWifi, onCall, RoomProof(pairing.id, pairing.token),
+                    unmeteredOnly = !allowMetered)
+                return Room(pairing.origin, pairing.id, pairing.token, network, replica, card.cardOrigin,
+                    observeReachability = false).also { it.requireCatalog() }
+            }
+            if (primary == null) return verified(card, homeWifi = true)
+            try {
+                return verified(primary, homeWifi = false)
+            } catch (first: IOException) {
+                if (first !is PairingRequired && first !is RoomUnreachable) throw first
+                try {
+                    return verified(card, homeWifi = true)
+                } catch (alternate: RoomUnreachable) {
+                    throw first
+                }
+            }
+        }
+
         fun forget(context: Context, replicaId: String) {
             for (name in listOf(PREFS, CARD_WIFI, RECOVERY)) {
                 val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
@@ -177,12 +200,21 @@ internal class Room(val origin: String, val id: String, private val token: Strin
             if (reply.status != expected) throw IOException("The room returned HTTP ${reply.status}. Try again.")
         }
 
-        fun finishRecovery(context: Context, library: PhoneLibrary, cardOnly: Boolean = false): Room {
+        fun finishRecovery(context: Context, library: PhoneLibrary, cardOnly: Boolean = false, forPlaylist: Boolean = false): Room {
             val room = load(context, recovering = true, homeWifi = cardOnly) ?: throw IOException("Paste a fresh invitation first.")
             require(room.replicaId == library.device) { "That invitation belongs to another pairing." }
-            library.bind(room.get("/api/replica/identity").getString("collection"))
             val primary = load(context)
             val wifi = load(context, homeWifi = true)
+            if (forPlaylist && !library.needsCollectionVerification) {
+                // A streaming-only pairing has no replica permission or bound collection.
+                require(listOfNotNull(primary, wifi).any { it.replicaId == library.device && it.origin == room.origin }) {
+                    "Use the invitation from this playlist’s saved room address."
+                }
+                val verified = RoomNetwork(context, room.origin, proof = RoomProof(room.id, room.token))
+                Room(room.origin, room.id, room.token, verified, observeReachability = false).requireCatalog()
+            } else {
+                library.bind(room.get("/api/replica/identity").getString("collection"))
+            }
             if (!cardOnly) room.save(context, PREFS)
             else if (primary?.replicaId == library.device) room.save(context, PREFS, primary.origin)
             if (cardOnly) room.save(context, CARD_WIFI)
@@ -218,6 +250,12 @@ internal class Room(val origin: String, val id: String, private val token: Strin
                     Reply(response.code, cookie, response.body?.string().orEmpty())
                 }
             } catch (error: PairingRequired) {
+                throw error
+            } catch (error: RoomHttpError) {
+                throw error
+            } catch (error: UserFacingProblem) {
+                throw error
+            } catch (error: MeteredPlaylistSave) {
                 throw error
             } catch (error: IOException) {
                 if (activeCall?.isCanceled() == true && error !is java.io.InterruptedIOException) throw error

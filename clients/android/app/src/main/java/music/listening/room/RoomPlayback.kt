@@ -404,7 +404,7 @@ class RoomPlayback : MediaSessionService() {
                     val track = value.optJSONObject("current")?.optString("title").orEmpty()
                     notifyActivity(notice = if (track.isBlank()) "Mix started." else "Mix started · $track")
                     schedulePoll()
-                }.onFailure { notifyActivity(it.message ?: "Couldn’t start this mix. Try again.") }
+                }.onFailure { notifyActivity(roomProblemDetail(it)) }
             }
         }
     }
@@ -509,7 +509,9 @@ class RoomPlayback : MediaSessionService() {
                 val items = tracks.getOrNull()
                 if (items.isNullOrEmpty()) {
                     leaveRadio()
-                    notifyActivity(tracks.exceptionOrNull()?.message ?: "This genre has no playable songs.")
+                    val error = tracks.exceptionOrNull()
+                    if (error == null) notifyActivity(notice = "This genre has no playable songs.")
+                    else notifyActivity(roomProblemDetail(error))
                     return@post
                 }
                 val sources = OkHttpDataSource.Factory(target.network)
@@ -720,7 +722,7 @@ class RoomPlayback : MediaSessionService() {
                     // A partial current stream can still play as far as its own media buffer.
                     if (it is RoomUnreachable && activeRef != null) {
                         if (op != "snapshot" && !playBuffered(target, op, fields))
-                            notifyActivity(it.message)
+                            notifyActivity(roomProblemDetail(it))
                         schedulePoll()
                         return@post
                     }
@@ -731,7 +733,7 @@ class RoomPlayback : MediaSessionService() {
                         joined = false
                         stopSelf()
                     }
-                    notifyActivity(it.message ?: "Room unavailable.")
+                    notifyActivity(roomProblemDetail(it))
                 }
                 schedulePoll()
             }
@@ -776,7 +778,7 @@ class RoomPlayback : MediaSessionService() {
                         player.stop()
                         buffer.prepare(target, emptyList())
                         joined = false
-                        notifyActivity(it.message)
+                        notifyActivity(roomProblemDetail(it))
                         stopSelf()
                         return@post
                     }
@@ -873,7 +875,7 @@ class RoomPlayback : MediaSessionService() {
                             val later = queue.drop(index + 1).any { localUri(it) != null }
                             phoneNotice = candidate.optString("title") + " isn’t saved." +
                                 if (later) " Press Next for the next saved song." else " Reconnect or choose another song."
-                            notifyActivity(phoneNotice)
+                            notifyActivity(notice = phoneNotice)
                             null
                         }
                     }
@@ -888,7 +890,7 @@ class RoomPlayback : MediaSessionService() {
                         closePhoneListen(library, completed = phoneEnded)
                         if (phoneNotice.isBlank() && unseenQueueCount > 0)
                             phoneNotice = "Reconnect to load the remaining $unseenQueueCount queued songs."
-                        notifyActivity(phoneNotice)
+                        notifyActivity(notice = phoneNotice)
                         phoneEnded = false
                         player.pause()
                     }
@@ -969,7 +971,7 @@ class RoomPlayback : MediaSessionService() {
                     player.seekTo(0)
                     updated.put("playing", false)
                     updatedBuffer = base.copy(finished = boundary)
-                    notifyActivity("End of the queue.")
+                    notifyActivity(notice = "End of the queue.")
                 } else if (next == null || cached == null || base.advances.size >= QueueAudioBuffer.ahead(this)) {
                     player.pause()
                     updated.put("playing", false)

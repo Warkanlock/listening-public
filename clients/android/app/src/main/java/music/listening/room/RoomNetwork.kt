@@ -23,6 +23,8 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import java.util.concurrent.TimeUnit
 
+internal class MeteredPlaylistSave : IOException("Waiting for an unmetered connection. Retry to save using data.")
+
 internal class RoomProof(private val device: String?, credential: String) {
     private val secret = MessageDigest.getInstance("SHA-256").digest(credential.toByteArray())
 
@@ -37,8 +39,11 @@ internal class RoomProof(private val device: String?, credential: String) {
         client.newCall(request).also(onCall).execute().use { response ->
             if (response.code == 401) throw PairingRequired()
             val proof = response.header("X-Listening-Proof").orEmpty()
+            if (response.code == 403 || response.code == 429 || response.code >= 500) {
+                throw RoomHttpError(response.code, "The room couldn’t complete verification.")
+            }
             if (response.code != 204 || proof.isEmpty()) {
-                throw IOException("Could not verify the paired room. Check the invitation and your network.")
+                throw UserFacingProblem("The server answered but didn’t verify its identity. Check the room address and server version.")
             }
             if (!MessageDigest.isEqual(expected.toByteArray(), proof.toByteArray())) throw PairingRequired()
         }
@@ -48,7 +53,9 @@ internal class RoomProof(private val device: String?, credential: String) {
 }
 
 /** The catalog, registration and Media3 all use the route selected by the invitation. */
-internal class RoomNetwork(context: Context, origin: String, private val homeWifi: Boolean = false, private val onCall: (Call) -> Unit = {}, private val proof: RoomProof? = null) : Call.Factory {
+internal class RoomNetwork(context: Context, origin: String, private val homeWifi: Boolean = false,
+                           private val onCall: (Call) -> Unit = {}, private val proof: RoomProof? = null,
+                           private val unmeteredOnly: Boolean = false) : Call.Factory {
     private val endpoint = origin.toHttpUrl()
     private val manager = context.applicationContext.getSystemService(ConnectivityManager::class.java)
     private val host = endpoint.host
@@ -128,7 +135,7 @@ internal class RoomNetwork(context: Context, origin: String, private val homeWif
             } else requestClient
             return guardedClient.newCall(request).also(onCall)
         }
-        if (!tailscale && !homeWifi) return call(direct)
+        if (!tailscale && !homeWifi && proof == null) return call(direct)
         val active = manager.activeNetwork
         val routes = if (homeWifi) {
             val wifi = manager.allNetworks.filter { it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
@@ -141,16 +148,24 @@ internal class RoomNetwork(context: Context, origin: String, private val homeWif
                     add(Route(active, wifi.single()))
             }
         } else {
-            listOfNotNull(active?.takeIf { it.hasTransport(NetworkCapabilities.TRANSPORT_VPN) }?.let { Route(it) })
+            listOfNotNull(active?.takeIf { !tailscale || it.hasTransport(NetworkCapabilities.TRANSPORT_VPN) }?.let { Route(it) })
         }
-        bound?.let { if (it in routes) return call(requireNotNull(routedClient), it) }
+        bound?.takeIf { it in routes }?.let { route ->
+            if (unmeteredOnly && !permitsUnmeteredSave(route)) throw MeteredPlaylistSave()
+            return call(requireNotNull(routedClient), route)
+        }
         var failure: IOException? = null
         for (route in routes) {
             try {
+                if (unmeteredOnly && !permitsUnmeteredSave(route)) throw MeteredPlaylistSave()
                 val network = route.network
                 val vpn = network.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
                 val addresses = network.getAllByName(host).filter {
-                    if (tailscale) tailnetAddress(it) else privateRoomAddress(it, vpn)
+                    when {
+                        tailscale -> tailnetAddress(it)
+                        homeWifi -> privateRoomAddress(it, vpn)
+                        else -> true
+                    }
                 }
                 if (addresses.isEmpty()) throw UnknownHostException("The room needs an address on your private network.")
                 val client = verifiedRoute(route, addresses)
@@ -158,11 +173,22 @@ internal class RoomNetwork(context: Context, origin: String, private val homeWif
                 bound = route
                 return call(client, route)
             } catch (error: IOException) {
-                if (failure !is PairingRequired) failure = error
+                if (failure !is PairingRequired && failure !is MeteredPlaylistSave) failure = error
             }
         }
-        throw failure ?: IOException(if (homeWifi) "Join your home Wi-Fi and try again."
-            else "Turn on Tailscale on this phone, then try again.")
+        throw failure ?: IOException(when {
+            homeWifi -> "Join your home Wi-Fi and try again."
+            tailscale -> "Turn on Tailscale on this phone, then try again."
+            else -> "Reconnect to the room and try again."
+        })
+    }
+
+    private fun permitsUnmeteredSave(route: Route): Boolean {
+        val caps = manager.getNetworkCapabilities(route.network) ?: return false
+        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) return false
+        val wifi = route.wifiUnderVpn ?: return true
+        return route.network == manager.activeNetwork && caps.isWifiVpn() &&
+            manager.getNetworkCapabilities(wifi).isUnmeteredLan()
     }
 
     private fun verifiedRoute(route: Route, addresses: List<InetAddress>): OkHttpClient {
@@ -176,7 +202,14 @@ internal class RoomNetwork(context: Context, origin: String, private val homeWif
                     return pinned
                 }
             }).apply {
-                route.wifiUnderVpn?.let { wifi ->
+                if (unmeteredOnly) {
+                    eventListenerFactory { call ->
+                        QueueBufferingGuard(manager, setOfNotNull(network, route.wifiUnderVpn), call,
+                            accepts = { it.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) }) {
+                            permitsUnmeteredSave(route)
+                        }
+                    }
+                } else route.wifiUnderVpn?.let { wifi ->
                     eventListenerFactory { call -> WifiTransferGuard(manager, network, wifi, call) }
                 }
             }.build()
@@ -231,9 +264,11 @@ private fun NetworkCapabilities?.isUnmeteredLan() = this != null &&
 private val transferNetworks = NetworkRequest.Builder()
     .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build()
 
-/** Only speculative copies use this guard. A VPN connection can survive a switch to cellular. */
+/** Stop a copy if its route disappears or the network no longer meets its transfer policy. */
 private class QueueBufferingGuard(private val manager: ConnectivityManager, private val networks: Set<Network>,
-                                  private val transfer: Call, private val canStart: () -> Boolean) : EventListener() {
+                                  private val transfer: Call,
+                                  private val accepts: (NetworkCapabilities) -> Boolean = { it.isUnmeteredLan() },
+                                  private val canStart: () -> Boolean) : EventListener() {
     private var registered = false
     private val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onLost(network: Network) {
@@ -241,7 +276,7 @@ private class QueueBufferingGuard(private val manager: ConnectivityManager, priv
         }
 
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-            if (network in networks && !caps.isUnmeteredLan()) transfer.cancel()
+            if (network in networks && (!accepts(caps) || !canStart())) transfer.cancel()
         }
     }
 

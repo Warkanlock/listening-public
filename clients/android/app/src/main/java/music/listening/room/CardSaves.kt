@@ -37,7 +37,7 @@ internal class CardSaveOperation {
     private var activeCall: Call? = null
 
     fun check() {
-        if (cancelled) throw IOException("Save paused. Tap Retry to continue.")
+        if (cancelled) throw UserFacingProblem("Save paused. Tap Retry to continue.")
     }
 
     @Synchronized
@@ -62,7 +62,7 @@ internal class CardSaves(private val resolver: ContentResolver, private val tree
     private val folder = if (DocumentsContract.getTreeDocumentId(tree).substringAfterLast(':').substringAfterLast('/') == CARD_PLAYLIST_FOLDER) root
         else children(root).firstOrNull { it.name == CARD_PLAYLIST_FOLDER }?.uri
         ?: DocumentsContract.createDocument(resolver, root, Document.MIME_TYPE_DIR, CARD_PLAYLIST_FOLDER)
-        ?: throw IOException("Could not create the Saved playlists folder on this card.")
+        ?: throw UserFacingProblem("Could not create the Saved playlists folder on this card.")
     private val files = children(folder).associateBy { it.name }.toMutableMap()
 
     private fun manifests(marker: String) = files.values.filter {
@@ -172,14 +172,13 @@ internal class CardSaves(private val resolver: ContentResolver, private val tree
         if (response.code == 401) throw PairingRequired()
         if (response.code == 404 || response.code == 410) throw CardTrackProblem("Audio unavailable in the room.")
         if (response.code !in setOf(200, 206)) {
-            val reason = runCatching { JSONObject(response.body?.string().orEmpty()).optString("error") }.getOrNull()
-            throw IOException(reason?.takeIf { it.isNotEmpty() } ?: "The room could not send this track.")
+            throw RoomHttpError(response.code, "The room could not send this track.")
         }
         val sha = response.header("ETag")?.removeSurrounding("\"")?.takeIf { it.matches(hashPattern) }
-            ?: throw IOException("Update the room to enable verified card downloads.")
+            ?: throw UserFacingProblem("Update the room to enable verified card downloads.")
         val extension = response.header("X-Audio-Extension")?.takeIf { it in formats }
             ?: throw CardTrackProblem("This track’s format is unavailable on the card player.")
-        if (bytes <= 0) throw IOException("The room returned an invalid audio size.")
+        if (bytes <= 0) throw UserFacingProblem("The room returned an invalid audio size.")
         return AudioIdentity(sha, extension, bytes)
     }
 
@@ -235,13 +234,13 @@ internal class CardSaves(private val resolver: ContentResolver, private val tree
             val download = request.newBuilder()
             if (offset > 0) download.header("Range", "bytes=$offset-").header("If-Range", "\"$old\"")
             room.network.newCall(download.build()).execute().use { response ->
-                val body = response.body ?: throw IOException("The room returned no audio.")
+                val body = response.body ?: throw UserFacingProblem("The room returned no audio.")
                 val remaining = body.contentLength()
                 val start = if (response.code == 206) offset else 0L
                 val received = identity(response, start + remaining)
                 if (remaining <= 0 || (response.code == 206 && (start <= 0 || old != received.sha ||
                         response.header("Content-Range") != "bytes $start-${received.bytes - 1}/${received.bytes}"))) {
-                    throw IOException("The room returned an invalid audio range.")
+                    throw UserFacingProblem("The room returned an invalid audio range.")
                 }
                 if (start == 0L) part.delete()
                 tag.writeText(received.sha)
@@ -303,19 +302,19 @@ internal class CardSaves(private val resolver: ContentResolver, private val tree
     private fun publish(name: String, checksum: String? = null, write: (java.io.OutputStream) -> Unit): DocumentFile {
         operation.check()
         val stage = DocumentsContract.createDocument(resolver, folder, "application/octet-stream", ".listening-part")
-            ?: throw IOException("Could not write to the card. Check its free space and permissions.")
+            ?: throw UserFacingProblem("Could not write to the card. Check its free space and permissions.")
         var finished = false
         try {
-            (resolver.openOutputStream(stage, "wt") ?: throw IOException("Could not open the card file.")).use(write)
+            (resolver.openOutputStream(stage, "wt") ?: throw UserFacingProblem("Could not open the card file.")).use(write)
             if (checksum != null && resolver.openInputStream(stage)?.use(::hash) != checksum)
-                throw IOException("The card could not verify the saved copy.")
+                throw UserFacingProblem("The card could not verify the saved copy.")
             operation.check()
             val final = DocumentsContract.renameDocument(resolver, stage, name)
-                ?: throw IOException("Could not publish the file on this card.")
+                ?: throw UserFacingProblem("Could not publish the file on this card.")
             finished = true
             val actual = resolver.query(final, arrayOf(Document.COLUMN_DISPLAY_NAME), null, null, null)?.use {
                 if (it.moveToFirst()) it.getString(0) else null
-            } ?: throw IOException("Could not read the saved file.")
+            } ?: throw UserFacingProblem("Could not read the saved file.")
             return DocumentFile(final, actual).also { files[actual] = it }
         } finally {
             if (!finished) runCatching { DocumentsContract.deleteDocument(resolver, stage) }
@@ -335,7 +334,7 @@ internal class CardSaves(private val resolver: ContentResolver, private val tree
                     while (cursor.moveToNext()) add(DocumentFile(
                         DocumentsContract.buildDocumentUriUsingTree(tree, cursor.getString(0)), cursor.getString(1)))
                 }
-            } ?: throw IOException("The card folder is unavailable.")
+            } ?: throw UserFacingProblem("The card folder is unavailable.")
     }
 
     companion object {
@@ -372,7 +371,7 @@ internal class CardSaves(private val resolver: ContentResolver, private val tree
                 val page = room.get("/api/tracks?playlist=${Room.encode(playlist.key)}&limit=100&offset=$offset")
                 val rows = page.getJSONArray("tracks")
                 val total = page.getInt("total")
-                if (rows.length() == 0 && offset < total) throw IOException("Playlist changed. Retry the save.")
+                if (rows.length() == 0 && offset < total) throw UserFacingProblem("Playlist changed. Retry the save.")
                 for (index in 0 until rows.length()) {
                     val row = rows.getJSONObject(index)
                     val id = key(org.json.JSONArray(listOf(row.getString("id"), row.optString("artist"), row.getString("title"), row.optString("album"))).toString())
