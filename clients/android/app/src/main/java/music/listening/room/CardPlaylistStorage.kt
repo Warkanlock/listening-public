@@ -49,7 +49,8 @@ internal object CardPlaylistStorage {
     }
 
     fun summary(context: Context): String {
-        val selected = context.getSharedPreferences("card", Context.MODE_PRIVATE).getString("tree", null)
+        val prefs = context.getSharedPreferences("card", Context.MODE_PRIVATE)
+        val selected = prefs.getString("sd_tree", null) ?: prefs.getString("tree", null)
             ?: return "Choose a Music folder"
         return try {
             val tree = Uri.parse(selected)

@@ -28,6 +28,13 @@ class CardSaveActivity : Activity() {
             SavedPlaylist(key, requireNotNull(intent.getStringExtra(PLAYLIST_NAME)), intent.getIntExtra(PLAYLIST_READY, 0))
         }
     }
+    private val directSave get() = intent.getBooleanExtra(DIRECT_SAVE, false)
+    private val transferStatus by lazy { getSharedPreferences("card_saves", MODE_PRIVATE) }
+    private var statusKey: String? = null
+    private var choosingFolder = false
+    private val statusListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key != null && key == statusKey) status.text = transferStatus.getString(key, "")
+    }
     private var operation: CardSaveOperation? = null
     private lateinit var status: TextView
     private lateinit var find: Button
@@ -49,6 +56,7 @@ class CardSaveActivity : Activity() {
         val selected = requestedPlaylist
         playlist = selected
         val heading = when {
+            directSave -> "Save to microSD"
             selected != null -> "Download playlist"
             camping -> "Camping mode"
             else -> "Save for offline"
@@ -99,8 +107,45 @@ class CardSaveActivity : Activity() {
             })
         }
         setContentView(frame)
-        tree = getSharedPreferences("card", MODE_PRIVATE).getString("tree", null)?.let(Uri::parse)
-        if (intent.getBooleanExtra(BROWSE_PAIRED_ROOM, false)) findRoom()
+        val folders = getSharedPreferences("card", MODE_PRIVATE)
+        tree = (if (directSave) folders.getString("sd_tree", null) else null)?.let(Uri::parse)
+            ?: folders.getString("tree", null)?.let(Uri::parse)
+        if (directSave && selected != null) {
+            format.visibility = View.GONE
+            action.text = "Save to microSD"
+            action.setOnClickListener { startCardTransfer(selected) }
+            layout.addView(ui.button("Open Saved playlists") {
+                startActivity(Intent(this, CardActivity::class.java).putExtra(OPEN_SAVED_PLAYLISTS, true))
+            })
+            choosingFolder = state?.getBoolean("choosing_folder") == true
+            if (state == null) startCardTransfer(selected)
+            else {
+                statusKey = tree?.let { CardPlaylistTransfer.statusKey(intent.getStringExtra(PLAYLIST_REPLICA)!!, selected.key, it) }
+                status.text = statusKey?.let { transferStatus.getString(it, null) } ?: "Choose a Music folder on your microSD card."
+            }
+        } else if (intent.getBooleanExtra(BROWSE_PAIRED_ROOM, false)) findRoom()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        transferStatus.registerOnSharedPreferenceChangeListener(statusListener)
+        statusKey?.let { status.text = transferStatus.getString(it, status.text.toString()) }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("choosing_folder", choosingFolder)
+        super.onSaveInstanceState(outState)
+    }
+
+    private fun startCardTransfer(choice: SavedPlaylist) {
+        val card = writableFolder() ?: return
+        getSharedPreferences("card", MODE_PRIVATE).edit().putString("sd_tree", card.toString()).remove("saved_browse_tree").apply()
+        val replica = requireNotNull(intent.getStringExtra(PLAYLIST_REPLICA))
+        statusKey = CardPlaylistTransfer.statusKey(replica, choice.key, card)
+        status.text = "Starting the MP3 save…"
+        action.text = "Retry or refresh save"
+        startForegroundService(Intent(this, CardPlaylistTransfer::class.java).setData(card)
+            .putExtra("replica", replica).putExtra("key", choice.key).putExtra("name", choice.name))
     }
 
     private fun formatLabel() = "Save format · " + CardFormat.load(this).label
@@ -229,10 +274,21 @@ class CardSaveActivity : Activity() {
 
     private fun writableFolder(): Uri? {
         val selected = tree
-        if (selected != null && hasWriteAccess(selected)) return selected
-        status.text = "Choose Music on your microSD card or phone storage and allow write access."
-        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+        if (selected != null && hasWriteAccess(selected) &&
+            (!directSave || CardPlaylistTransfer.isRemovableFolder(this, selected))) return selected
+        if (choosingFolder) return null
+        choosingFolder = true
+        status.text = if (directSave) "Choose a Music folder on your microSD card."
+            else "Choose Music on your microSD card or phone storage and allow write access."
+        val picker = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+        if (directSave) {
+            getSystemService(android.os.storage.StorageManager::class.java).storageVolumes
+                .firstOrNull { it.isRemovable && it.state == android.os.Environment.MEDIA_MOUNTED }?.uuid?.let { volume ->
+                    picker.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI,
+                        android.provider.DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "$volume:Music"))
+                }
+        }
+        startActivityForResult(picker.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
                 Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION), PICK_FOLDER)
         return null
     }
@@ -248,7 +304,7 @@ class CardSaveActivity : Activity() {
         val profile = CardFormat.load(this)
         status.text = "Checking ${choice.name}…"
         work({ task ->
-            CardSaves.tracks(paired(task), choice)
+            CardSaves.trackList(paired(task), choice).tracks
         }) { tracks ->
             if (tracks.isEmpty()) {
                 status.text = "This playlist has no downloaded songs yet."
@@ -338,11 +394,13 @@ class CardSaveActivity : Activity() {
     @Deprecated("Uses the platform folder picker and connection form")
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
         super.onActivityResult(request, result, data)
+        if (request == PICK_FOLDER) choosingFolder = false
         if (result != RESULT_OK) return
         if (request == CONNECT_FOR_PLAYLIST) {
             val route = Room.load(this, homeWifi = true) ?: return
             if (route.replicaId == intent.getStringExtra(PLAYLIST_REPLICA)) {
-                status.text = "Connected. Choose Save to Music folder to continue."
+                if (directSave) requestedPlaylist?.let(::startCardTransfer)
+                else status.text = "Connected. Choose Save to Music folder to continue."
             } else {
                 // A fresh invitation can point at another room with the same playlist keys.
                 startActivity(Intent(this, CardSaveActivity::class.java).putExtra(BROWSE_PAIRED_ROOM, true))
@@ -368,18 +426,25 @@ class CardSaveActivity : Activity() {
             status.text = "Choose a Music folder in local storage or on your SD card."
             return
         }
+        if (directSave && !CardPlaylistTransfer.isRemovableFolder(this, selected)) {
+            status.text = "Choose a folder on the removable microSD card to save this playlist."
+            return
+        }
         try {
             contentResolver.takePersistableUriPermission(selected,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
             tree = selected
-            getSharedPreferences("card", MODE_PRIVATE).edit().putString("tree", selected.toString()).apply()
-            if (camping) prepareTrip() else playlist?.let(::prepare)
+            getSharedPreferences("card", MODE_PRIVATE).edit().putString("tree", selected.toString()).apply {
+                if (directSave) putString("sd_tree", selected.toString())
+            }.apply()
+            if (directSave) playlist?.let(::startCardTransfer) else if (camping) prepareTrip() else playlist?.let(::prepare)
         } catch (_: SecurityException) {
             status.text = "Select the folder again and allow write access."
         }
     }
 
     override fun onStop() {
+        transferStatus.unregisterOnSharedPreferenceChangeListener(statusListener)
         operation?.cancel()
         super.onStop()
     }
@@ -389,18 +454,23 @@ class CardSaveActivity : Activity() {
         private const val CONNECT_FOR_TRIP = 2
         private const val CONNECT_FOR_PLAYLIST = 3
         private const val BROWSE_PAIRED_ROOM = "browse_paired_room"
+        private const val DIRECT_SAVE = "direct_sd_save"
         private const val PLAYLIST_KEY = "playlist_key"
         private const val PLAYLIST_NAME = "playlist_name"
         private const val PLAYLIST_READY = "playlist_ready"
         private const val PLAYLIST_REPLICA = "playlist_replica"
         private val tripSizes = intArrayOf(30, 60, 90)
-        private val worker = Executors.newSingleThreadExecutor()
+        internal val worker = Executors.newSingleThreadExecutor()
 
         internal fun forPlaylist(context: android.content.Context, room: Room, playlist: RoomPlaylist) =
+            forPlaylist(context, room, playlist.key, playlist.name, playlist.row.optInt("entries", playlist.playable))
+
+        internal fun forPlaylist(context: android.content.Context, room: Room, key: String, name: String, entries: Int) =
             Intent(context, CardSaveActivity::class.java)
-                .putExtra(PLAYLIST_KEY, playlist.key)
-                .putExtra(PLAYLIST_NAME, playlist.name)
-                .putExtra(PLAYLIST_READY, playlist.playable)
+                .putExtra(DIRECT_SAVE, true)
+                .putExtra(PLAYLIST_KEY, key)
+                .putExtra(PLAYLIST_NAME, name)
+                .putExtra(PLAYLIST_READY, entries)
                 .putExtra(PLAYLIST_REPLICA, room.replicaId)
     }
 }

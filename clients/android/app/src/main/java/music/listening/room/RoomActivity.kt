@@ -304,7 +304,7 @@ class RoomActivity : Activity() {
     private fun openSavedPlaylists() =
         startActivity(Intent(this, CardActivity::class.java).putExtra(OPEN_SAVED_PLAYLISTS, true))
 
-    private fun savedPlaylistsEntry() = Entry("Saved MP3 playlists", "Music folder or SD card",
+    private fun savedPlaylistsEntry() = Entry("Saved playlists", "Play MP3s from your music folder or microSD",
         destination = true, leadingMark = Mark.ALBUM, open = ::openSavedPlaylists)
 
     private fun campingMode() {
@@ -1637,6 +1637,12 @@ class RoomActivity : Activity() {
             body.addView(ready)
             body.addView(status)
             body.addView(retrySave)
+            if (id.startsWith("playlist:") && !RoomReachability.offline) {
+                body.addView(ui.button("Save playlist to microSD") {
+                    dialog.dismiss()
+                    startActivity(CardSaveActivity.forPlaylist(this, target, id.removePrefix("playlist:"), title, selection()?.total ?: 0))
+                })
+            }
             body.addView(ui.button("Stop keeping offline") { dialog.dismiss(); forget() })
             fun render() {
                 val current = selection() ?: return
@@ -1680,11 +1686,10 @@ class RoomActivity : Activity() {
     private fun playlists(target: Room, position: Pair<Int, Int>?) {
         load({ target.requireCatalog(); target.get("/api/overview").getJSONArray("playlists") }) { rows ->
             if (rows.length() == 0) {
-                showEmpty("No playlists yet", "Playlists added to this room will appear here.",
-                    Entry("Browse songs") { openCollection(CatalogPage()) })
+                placeIndex(listOf(savedPlaylistsEntry(), Entry("No room playlists yet")), position)
                 return@load
             }
-            placeIndex((0 until rows.length()).map { i ->
+            placeIndex(listOf(savedPlaylistsEntry()) + (0 until rows.length()).map { i ->
                 val playlist = RoomPlaylist(rows.getJSONObject(i))
                 Entry(playlist.name, if (playlist.linked) playlist.syncLabel else "",
                     mark = if (playlist.linked) Mark.MAGNET else null, destination = true) {
@@ -1786,12 +1791,9 @@ class RoomActivity : Activity() {
                     addView(ui.iconButton("Play playlist", Mark.PLAY, solid = true) {
                         send("play_available", JSONObject().put("playlist", selected.key))
                     }.apply { isEnabled = selected.playable > 0 })
-                    addView(ui.iconButton("Download playlist to Music folder", Mark.DOWNLOAD) {
+                    addView(ui.iconButton("Save playlist to microSD", Mark.DOWNLOAD) {
                         startActivity(CardSaveActivity.forPlaylist(this@RoomActivity, target, selected))
-                    }.apply { isEnabled = selected.playable > 0 })
-                    addView(saveControl(target, "playlist:" + selected.key, selected.name, iconOnly = true) {
-                        target.playlistMembers(selected.key)
-                    })
+                    }.apply { isEnabled = selected.row.optInt("entries", selected.playable) > 0 })
                     if (selected.canAdd) addView(ui.iconButton("Add song", Mark.PLAYLIST_ADD) {
                         addSong(target, selected, SongDraft())
                     })

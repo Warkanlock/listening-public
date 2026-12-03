@@ -12,6 +12,14 @@ import java.io.IOException
 import java.io.InputStream
 import java.security.MessageDigest
 
+internal open class CardTrackProblem(message: String, cause: Throwable? = null) : IOException(message, cause)
+internal data class CardMember(val id: String, val track: SaveTrack?)
+internal data class CardTrackList(val members: List<CardMember>) {
+    val tracks = members.mapNotNull { it.track }
+    val total get() = members.size
+    val signature = CardSaves.key(members.joinToString("\n") { it.id + if (it.track == null) "-" else "+" })
+}
+
 internal data class SavedPlaylist(val key: String, val name: String, val available: Int)
 internal data class SaveTrack(val url: String, val title: String, val artist: String, val album: String,
                               val seconds: Double) {
@@ -51,36 +59,118 @@ internal class CardSaves(private val resolver: ContentResolver, private val tree
                          private val operation: CardSaveOperation) {
     private data class DocumentFile(val uri: Uri, val name: String)
     private val root = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-    private val folder = children(root).firstOrNull { it.name == CARD_PLAYLIST_FOLDER }?.uri
+    private val folder = if (DocumentsContract.getTreeDocumentId(tree).substringAfterLast(':').substringAfterLast('/') == CARD_PLAYLIST_FOLDER) root
+        else children(root).firstOrNull { it.name == CARD_PLAYLIST_FOLDER }?.uri
         ?: DocumentsContract.createDocument(resolver, root, Document.MIME_TYPE_DIR, CARD_PLAYLIST_FOLDER)
         ?: throw IOException("Could not create the Saved playlists folder on this card.")
     private val files = children(folder).associateBy { it.name }.toMutableMap()
+
+    private fun manifests(marker: String) = files.values.filter {
+        it.name.contains("[$marker]") && it.name.endsWith(".m3u8") && isOwnedManifest(it.uri)
+    }
+
+    private fun replacePlaylist(name: String, previous: List<DocumentFile>, lines: List<String>): List<DocumentFile> {
+        val replacement = publish(name) { output ->
+            output.write(("#EXTM3U\n#LISTENING-PLAYLIST\n" + lines.joinToString("\n", postfix = "\n")).toByteArray())
+        }
+        previous.forEach { DocumentsContract.deleteDocument(resolver, it.uri) }
+        return listOf(replacement)
+    }
 
     fun save(room: Room, playlist: SavedPlaylist, tracks: List<SaveTrack>, profile: CardFormat,
              progress: (Int) -> Unit) {
         val saved = mutableMapOf<String, String>()
         val names = tracks.mapIndexed { index, track ->
-            val filename = saved.getOrPut(track.url) { saveTrack(room, track, profile) }
-            progress(index + 1)
-            filename
+            saved.getOrPut(track.url) { saveTrack(room, track, profile) }.also { progress(index + 1) }
         }
-        // A generation is published before replacing the previous manifest.
-        // If transfer stops, the previous playlist still works offline.
+        val marker = playlistMarker(room.cardOrigin, playlist.key)
+        replacePlaylist("${safe(playlist.name)} [$marker].m3u8", manifests(marker), names)
+    }
+
+    /** M3U comment lines bind verified files to room members even when the source goes offline. */
+    fun saveMp3Playlist(room: Room, playlist: SavedPlaylist, source: CardTrackList, progress: (Int) -> Unit): Int {
         val marker = playlistMarker(room.cardOrigin, playlist.key)
         val name = "${safe(playlist.name)} [$marker].m3u8"
-        val previous = files.values.filter {
-            it.name.contains("[$marker]") && it.name.endsWith(".m3u8") && isOwnedManifest(it.uri)
+        var previous = manifests(marker)
+        val local = mutableMapOf<String, String>()
+        val legacy = mutableListOf<String>()
+        for (manifest in previous) {
+            val lines = resolver.openInputStream(manifest.uri)?.bufferedReader()?.use { it.readLines() }.orEmpty()
+            var member: String? = null
+            for (line in lines) {
+                if (line.startsWith("#LISTENING-TRACK ")) member = line.substringAfter(' ')
+                else if (!line.startsWith('#')) {
+                    if (line in files && line.endsWith(".mp3")) {
+                        if (member == null) legacy.add(line) else local[member] = line
+                    }
+                    member = null
+                }
+            }
         }
-        publish(name) { output ->
-            output.write(("#EXTM3U\n#LISTENING-PLAYLIST\n" + names.joinToString("\n", postfix = "\n")).toByteArray())
+        val verified = mutableMapOf<String, Boolean>()
+        fun retainVerified(id: String) {
+            val filename = local[id] ?: return
+            val valid = verified.getOrPut(filename) {
+                val checksum = Regex("""\[([a-f0-9]{64})\]\.mp3$""").find(filename)?.groupValues?.get(1)
+                val uri = files[filename]?.uri
+                checksum != null && uri != null && resolver.openInputStream(uri)?.use(::hash) == checksum
+            }
+            if (!valid) local.remove(id)
         }
-        previous.forEach { DocumentsContract.deleteDocument(resolver, it.uri) }
+        source.members.filter { it.track == null }.forEach { retainVerified(it.id) }
+        var published = emptyList<String>()
+        fun checkpoint(keepLegacy: Boolean) {
+            val lines = buildList {
+                for (member in source.members) local[member.id]?.let { file ->
+                    add("#LISTENING-TRACK ${member.id}")
+                    add(file)
+                }
+                if (keepLegacy) {
+                    val known = toHashSet()
+                    addAll(legacy.filterNot { it in known })
+                }
+            }
+            if (lines.isEmpty() && previous.isNotEmpty()) {
+                previous.forEach { DocumentsContract.deleteDocument(resolver, it.uri) }
+                previous = emptyList()
+                published = emptyList()
+            } else if (lines.isNotEmpty() && lines != published) {
+                previous = replacePlaylist(name, previous, lines)
+                published = lines
+            }
+        }
+        val checked = mutableSetOf<String>()
+        var problem: String? = null
+        var copied = 0
+        for (member in source.members) {
+            operation.check()
+            val track = member.track ?: continue
+            if (checked.add(member.id)) {
+                try {
+                    local[member.id] = saveTrack(room, track, CardFormat.Mp3)
+                } catch (error: CardTrackProblem) {
+                    retainVerified(member.id)
+                    if (member.id !in local) problem = problem ?: "${track.title}: ${error.message}"
+                    continue
+                }
+            }
+            if (member.id in local) {
+                copied++
+                if (copied == 1 || copied % 10 == 0) checkpoint(keepLegacy = true)
+                progress(copied)
+            }
+        }
+        val ready = source.members.count { it.id in local }
+        checkpoint(keepLegacy = ready < source.total)
+        if (problem != null) throw CardTrackProblem("$ready of ${source.total} ready. $problem")
+        return ready
     }
 
     private data class AudioIdentity(val sha: String, val extension: String, val bytes: Long)
 
     private fun identity(response: okhttp3.Response, bytes: Long): AudioIdentity {
         if (response.code == 401) throw PairingRequired()
+        if (response.code == 404 || response.code == 410) throw CardTrackProblem("Audio unavailable in the room.")
         if (response.code !in setOf(200, 206)) {
             val reason = runCatching { JSONObject(response.body?.string().orEmpty()).optString("error") }.getOrNull()
             throw IOException(reason?.takeIf { it.isNotEmpty() } ?: "The room could not send this track.")
@@ -88,7 +178,7 @@ internal class CardSaves(private val resolver: ContentResolver, private val tree
         val sha = response.header("ETag")?.removeSurrounding("\"")?.takeIf { it.matches(hashPattern) }
             ?: throw IOException("Update the room to enable verified card downloads.")
         val extension = response.header("X-Audio-Extension")?.takeIf { it in formats }
-            ?: throw IOException("This track’s format is unavailable on the card player.")
+            ?: throw CardTrackProblem("This track’s format is unavailable on the card player.")
         if (bytes <= 0) throw IOException("The room returned an invalid audio size.")
         return AudioIdentity(sha, extension, bytes)
     }
@@ -130,7 +220,7 @@ internal class CardSaves(private val resolver: ContentResolver, private val tree
             } ?: return null
             val checksum = if (file == direct) audio.sha else convertedName.find(file.name)!!.groupValues[2]
             if (resolver.openInputStream(file.uri)?.use(::hash) != checksum)
-                throw IOException("A saved track changed. Move it out of Saved playlists and tap Retry.")
+                throw CardTrackProblem("A saved track changed. Move it out of Saved playlists and tap Retry.")
             checkOriginal()
             part.delete()
             tag.delete()
@@ -159,7 +249,7 @@ internal class CardSaves(private val resolver: ContentResolver, private val tree
                 if (part.length() != received.bytes || part.inputStream().use(::hash) != received.sha) {
                     part.delete()
                     tag.delete()
-                    throw IOException("The copy failed its checksum. Tap Retry to download it again.")
+                    throw CardTrackProblem("The copy failed its checksum. Tap Retry to download it again.")
                 }
                 received
             }
@@ -177,7 +267,7 @@ internal class CardSaves(private val resolver: ContentResolver, private val tree
                     // Older phones can lack a decoder for a room original (for example ALAC).
                     // The paired room already provides a verified, Android-decodable AAC rendition.
                     return saveTrack(room, track, profile, MobileAudio.Aac, audio.sha, {
-                        if (probe() != audio) throw IOException("This track changed in the room. Tap Retry to save it.")
+                        if (probe() != audio) throw CardTrackProblem("This track changed in the room. Tap Retry to save it.")
                     }).also {
                         part.delete()
                         tag.delete()
@@ -273,20 +363,24 @@ internal class CardSaves(private val resolver: ContentResolver, private val tree
         fun conversionKey(sha: String, title: String, artist: String, album: String) =
             key(org.json.JSONArray(listOf(sha, title, artist, album)).toString())
 
-        private fun key(text: String) = text.byteInputStream().use(::hash)
+        internal fun key(text: String) = text.byteInputStream().use(::hash)
 
-        fun tracks(room: Room, playlist: SavedPlaylist): List<SaveTrack> {
-            val tracks = mutableListOf<SaveTrack>()
+        fun trackList(room: Room, playlist: SavedPlaylist): CardTrackList {
+            val members = mutableListOf<CardMember>()
+            var offset = 0
             do {
-                val path = "/api/tracks?playlist=${Room.encode(playlist.key)}&filter=ready&limit=100&offset=${tracks.size}"
-                val page = room.get(path)
+                val page = room.get("/api/tracks?playlist=${Room.encode(playlist.key)}&limit=100&offset=$offset")
                 val rows = page.getJSONArray("tracks")
+                val total = page.getInt("total")
+                if (rows.length() == 0 && offset < total) throw IOException("Playlist changed. Retry the save.")
                 for (index in 0 until rows.length()) {
                     val row = rows.getJSONObject(index)
-                    tracks += SaveTrack.from(row)
+                    val id = key(org.json.JSONArray(listOf(row.getString("id"), row.optString("artist"), row.getString("title"), row.optString("album"))).toString())
+                    members += CardMember(id, if (row.isNull("audio")) null else SaveTrack.from(row))
                 }
-            } while (rows.length() > 0 && tracks.size < page.getInt("total"))
-            return tracks
+                offset += rows.length()
+            } while (offset < total)
+            return CardTrackList(members)
         }
     }
 }

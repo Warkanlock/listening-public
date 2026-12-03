@@ -26,8 +26,9 @@ internal data class CardBookmark(val uri: Uri, val title: String, val position: 
         fun save(context: Context, player: Player, listenId: String?) {
             val uri = player.currentMediaItem?.localConfiguration?.uri ?: return
             val prefs = context.getSharedPreferences("card", Context.MODE_PRIVATE)
-            val tree = prefs.getString("tree", null)?.let(Uri::parse) ?: return
-            if (!belongsTo(uri, tree) || player.playerError != null) return
+            if (player.playerError != null || listOf("tree", "sd_tree", "saved_browse_tree").none { key ->
+                prefs.getString(key, null)?.let { belongsTo(uri, Uri.parse(it)) } == true
+            }) return
             val title = player.mediaMetadata.title?.toString() ?: documentTitle(uri)
             val position = if (player.playbackState == Player.STATE_ENDED) 0 else player.currentPosition
             val playlist = player.currentMediaItem?.requestMetadata?.extras?.getString(PLAYLIST)

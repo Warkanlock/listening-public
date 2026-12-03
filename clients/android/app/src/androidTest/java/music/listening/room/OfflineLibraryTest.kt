@@ -30,6 +30,29 @@ class OfflineLibraryTest {
 
     @After fun cleanup() { PhoneLibrary.remove(app, device) }
 
+    @Test fun cardSaveKeepsPlaylistOrderAcrossPagesWithMissingAudioAndRepeats() {
+        val server = MockWebServer()
+        server.start()
+        try {
+            fun page(vararg songs: JSONObject) = MockResponse().setBody(JSONObject()
+                .put("total", 3).put("tracks", JSONArray(songs.toList())).toString())
+            val missing = JSONObject(track.toString()).put("id", 2).put("audio", JSONObject.NULL)
+            server.enqueue(page(track, missing))
+            server.enqueue(page(track))
+            val origin = server.url("/").toString().removeSuffix("/")
+            val playlist = CardSaves.trackList(Room(origin, device, "fixture", RoomNetwork(app, origin)),
+                SavedPlaylist("train", "Train", 2))
+            assertEquals(3, playlist.total)
+            assertEquals(2, playlist.tracks.size)
+            assertEquals(playlist.members.first(), playlist.members.last())
+            assertNull(playlist.members[1].track)
+            assertTrue(server.takeRequest().path!!.contains("offset=0"))
+            assertTrue(server.takeRequest().path!!.contains("offset=2"))
+            assertNotEquals(playlist.signature, CardTrackList(playlist.members.dropLast(1)).signature)
+            assertNotEquals(playlist.signature, CardTrackList(playlist.members.sortedBy { it.track == null }).signature)
+        } finally { server.shutdown() }
+    }
+
     @Test fun overlappingCollectionsAndAcknowledgedHistory() {
         library.enabled = true
         library.fullLibrary = false
