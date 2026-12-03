@@ -89,6 +89,8 @@ On the server, enable **Settings → Devices → Allow offline sync** for the ph
 
 Use **On this phone** to play from that database with the phone’s own queue. **Listen with the room** returns to the shared player. **Sync now** retries interrupted transfers and reuses completed copies. Audio imported through **Add song from phone** goes back to the server for verification on the next sync. [Android offline library guide](../clients/android/README.md#take-a-room-offline)
 
+The switch is automatic when it has to be. If the room becomes unreachable, the Android app moves to the phone copy on its own: the playing song finishes, later songs play from the phone, and screens that need the room show an offline notice instead of loading forever. Sync keeps an Offline mix of sixty saved songs ready for that moment. Listens heard on the phone are kept in a log on the phone and reported at the next sync, so they still count in the room’s history.
+
 ### Take files to a Mac, iPhone, iPad, or another computer
 
 Choose **Export playlist** on the server and select Original or a Compact format. Original exports recover the exact stored bytes. Copy the resulting files to the device and open them in a local player that supports the format. The browser and Apple apps can keep playing a short interruption using tracks already buffered on your device. Export a playlist for longer offline listening. [Export formats and commands](operations.md#listen-on-the-go)
@@ -98,4 +100,4 @@ Choose **Export playlist** on the server and select Original or a Compact format
 - **Room unreachable.** Check your private network connection, then choose **Retry**.
 - **Catalog still loading.** Give the server time to load the catalog, then choose **Retry**.
 - **Pairing expired.** Choose **Pair again** and use a fresh private invitation.
-- **Away without a connection.** Open your saved offline playlist, the Android offline library, or an exported file in a local player.
+- **Away without a connection.** Open your saved offline playlist, the Android offline library, or an exported file in a local player. The Android app switches to its phone copy by itself when the room drops away.

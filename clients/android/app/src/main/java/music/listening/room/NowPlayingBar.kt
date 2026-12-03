@@ -27,7 +27,7 @@ internal enum class PlaybackTransport(val label: String, val operation: String, 
             if (otherOutputsPlaying) return Pause
             if (!snapshot.optBoolean("playing")) return Play
             val localTrack = snapshot.optJSONObject("current")?.has("local_hash") == true
-            return if (RoomPlayback.following || localTrack || snapshot.optBoolean("radio")) Pause else JoinAudio
+            return if (RoomPlayback.following || snapshot.optBoolean("private_playback") || localTrack || snapshot.optBoolean("radio")) Pause else JoinAudio
         }
     }
 }

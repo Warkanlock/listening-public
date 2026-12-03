@@ -51,3 +51,27 @@ _Avoid_: audio database, blob database, library database
 
 **Linked playlist**:
 An owner-named playlist whose contents follow multiple sources. It keeps the base source's order and repetitions and appends recordings unique to the other sources. Unlinking restores the individual playlist views.
+
+**Offline library**:
+A paired phone's own copy of the room's catalog and audio, kept in step by sync, that the phone can browse and play with no connection to the room.
+_Avoid_: cache, downloads folder
+
+**Replica**:
+The phone-side store of catalog rows and original audio that backs the **Offline library**.
+_Avoid_: mirror, backup
+
+**Listen**:
+One hearing of a song, from its start to its end or its skip, recorded against the song's stable identity. The room's history, recent and most played are built from listens.
+_Avoid_: stream, hit
+
+**Listen log**:
+The phone's pending record of **listens** heard away from the room. Sync hands it to the room, and the phone clears only what the room confirms.
+_Avoid_: queue, outbox
+
+**Offline mix**:
+A ready-made playlist of songs already on the phone, refreshed by sync on a weekly rotation, offered first when the phone is playing from its **Offline library**.
+_Avoid_: downloads playlist
+
+**Camping mode**:
+The trip builder: the room picks mixes of verified songs and the phone or browser saves them as files with a playlist, playable with no room at all.
+_Avoid_: trip mode, hiking

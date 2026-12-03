@@ -22,7 +22,7 @@ internal class PlayerLyrics(
     private val activity: Activity, private val ui: RoomUi, private val room: Room,
     private val seek: (String, Double) -> Unit, private val closed: () -> Unit,
 ) {
-    private val scroll = ScrollView(activity)
+    private val scroll = if (ui.eInk) InkScroll(activity) else ScrollView(activity)
     private val style = SongDetailsStyle(ui)
     private val body = style.column()
     private val song = ui.heading("", 24f)

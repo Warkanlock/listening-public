@@ -1,0 +1,13 @@
+# 0017. Fail over to the phone copy when the room is unreachable, and report offline listens at sync
+
+Accepted.
+
+A paired phone decides whether the room is reachable from one holder, fed by the operating system's network callback and by the outcomes of real room calls. A network can be present while the room is not, so connectivity alone never declares the room online. When the holder says the room is unreachable, the phone's effective source becomes its own copy: the screens that already know how to read the offline library read it, playback continues from the phone, and room-built surfaces show a plain offline state instead of loading forever. Returning online takes one successful heartbeat probe. The failover never stops playback, and the manual "Listen on this phone" choice keeps its existing meaning alongside it ([0011](0011-paired-private-network-access.md), [0013](0013-local-playback-and-lyrics.md)).
+
+Interactive room calls carry an overall timeout, the presence heartbeat runs off the shared load queue, and the loader refuses to queue room work while the holder says offline. A view may be slow; it may not hang on a connection that is already known to be dead.
+
+Listens heard away from the room are the phone's to keep until the room can take them. The phone appends each listen to a durable log in its own database: the song's replica identity, when it started, how much was heard, and whether it finished. Replica sync offers the log to the room at `POST /api/replica/listens`, behind the same per-device offline-sync allowance that gates the replica itself. The room records each listen through the same path as a live play, with the phone's timestamp, and remembers the identity of every listen it has accepted, so a retried upload never counts a song twice. The phone clears a listen only when the room confirms it. Brief dropouts that recover before the failover engages keep reconciling through the buffered session; once the failover engages, pending buffered advances become log rows, so a listen away from the room travels by exactly one road. Paired devices keep reporting into the shared room history, not a member profile ([0016](0016-private-installation-and-household-accounts.md)).
+
+The offline library's sync completes a ready-made Offline mix first: sixty songs already chosen by a weekly rotation, so a phone that loses its room always has a playlist that plays. Camping mixes and device files remain the offline offer on phones that never enabled the offline library; no background copying starts without that enablement.
+
+[Offline hardening plan](../docs/offline-hardening-plan.md) · [Music storage and playback](../docs/music-storage-and-playback.md)

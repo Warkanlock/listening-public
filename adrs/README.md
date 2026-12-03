@@ -20,6 +20,7 @@ These records explain why Listening works the way it does. See the [architecture
 | [0014](0014-web-client-and-rendered-verification.md) | Build and verify one React web application | Accepted |
 | [0015](0015-server-installation-and-native-clients.md) | Use the listening CLI for hosting and client builds | Accepted |
 | [0016](0016-private-installation-and-household-accounts.md) | Authenticate private rooms and keep member listening profiles separate | Accepted |
+| [0017](0017-offline-failover-and-listen-reporting.md) | Fail over to the phone copy when the room is unreachable, and report offline listens at sync | Accepted |
 
 ## Former plan numbers
 

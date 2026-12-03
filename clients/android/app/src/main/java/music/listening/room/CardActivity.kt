@@ -128,7 +128,7 @@ class CardActivity : Activity() {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         body.addView(status)
-        list = ListView(this).apply {
+        list = ui.listView().apply {
             if (ui.eInk) {
                 overScrollMode = View.OVER_SCROLL_NEVER
                 setFriction(ViewConfiguration.getScrollFriction() * 3)
@@ -553,7 +553,7 @@ class CardActivity : Activity() {
         }
         render()
         player.addListener(updates)
-        val body = ScrollView(this).apply {
+        val body = (if (ui.eInk) InkScroll(this) else ScrollView(this)).apply {
             if (ui.eInk) overScrollMode = View.OVER_SCROLL_NEVER
             addView(layout)
         }

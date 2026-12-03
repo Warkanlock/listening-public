@@ -1498,7 +1498,7 @@ OWNER_POST = {"/api/music/import-purchase", "/api/settings", "/api/sources", "/a
               "/api/requests/replace-copy",
               "/api/spotify/connect", "/api/spotify/sync", "/api/spotify/disconnect"}
 POST_ROUTES = MEMBER_POST | OWNER_POST | {
-    weekly_discovery.PATH, "/api/radio/somafm", "/api/extensions", "/api/discovery/sources", "/api/replica/original",
+    weekly_discovery.PATH, "/api/radio/somafm", "/api/extensions", "/api/discovery/sources", "/api/replica/original", "/api/replica/listens",
     "/api/requests", "/api/requests/format", "/api/requests/copies", "/api/requests/stop-search", "/api/requests/retry",
     "/api/requests/batch", "/api/stations", "/api/sync", "/api/announcements", "/api/playlists/add-song",
     "/api/discovery/import",
@@ -3340,7 +3340,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("Content-Type", "").split(";", 1)[0] != "application/json":
             return self.error_json("Send JSON")
         limit = (50 * 1024 * 1024 if self.path == "/api/import-bundle" else
-                 25 * 1024 * 1024 if self.path in {"/api/import-csv", "/api/import-list"} else 16384)
+                 25 * 1024 * 1024 if self.path in {"/api/import-csv", "/api/import-list"} else
+                 256 * 1024 if self.path == "/api/replica/listens" else 16384)
         try:
             size = self._body_size(limit)
         except ValueError as error:
@@ -3397,6 +3398,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.error_json(str(error))
             except (RuntimeError, OSError, sqlite3.Error, subprocess.TimeoutExpired):
                 return self.error_json("Could not finish updating the catalog. Retry this import.", HTTPStatus.CONFLICT)
+        if self.path == "/api/replica/listens":
+            if self.replica_allowed():
+                self.receive_listens(body)
+            return
         if self.path == "/api/playlists/add-song":
             if not self._can_add_room_song():
                 return self.error_json("Ask the room owner to allow playlist additions for this device.", HTTPStatus.FORBIDDEN)
@@ -4272,6 +4277,50 @@ class Handler(BaseHTTPRequestHandler):
         return self.json_response({"file": filename, "name": title, "tracks": len(rows),
                                    "added": len(rows) - base, "skipped_rows": skipped,
                                    "status": "Merged into a portable music list; library sync queued"})
+
+    def receive_listens(self, body):
+        """Record the listens a paired phone heard away from the room (ADR 0017).
+
+        The phone reports against replica identities; each one resolves
+        through the same index the replica manifest is built from.
+        Listens the room can never take (unknown identity, unreadable
+        fields) are settled as unknown so the phone can clear them;
+        everything else is recorded through the play-event store with
+        the phone's timestamps, deduplicated by listen id.
+        """
+        device = device_store.verify(self._presented_cookie())
+        device_id = device.get("id") if device else None
+        raw = body.get("listens")
+        if not isinstance(raw, list) or len(raw) > 500:
+            return self.error_json("Send a list of at most 500 listens.")
+        with ROOT_LOCK:
+            library, store, current = LIBRARY, MEDIA.store(), catalog
+        with REFRESH_LOCK:
+            index = offline_replica.identity_index(current, requests_store(), library, store)
+        now = time.time()
+        events, unknown = [], []
+        for entry in raw:
+            if not isinstance(entry, dict):
+                continue
+            listen_id = entry.get("id")
+            if not (isinstance(listen_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{8,80}", listen_id)):
+                continue
+            target = index.get(entry.get("key")) if isinstance(entry.get("key"), str) else None
+            started, listened = entry.get("started"), entry.get("listened")
+            if (target is None or not isinstance(started, (int, float))
+                    or not isinstance(listened, (int, float)) or started <= 0):
+                unknown.append(listen_id)
+                continue
+            heard = max(0.0, float(listened))
+            if target["duration"] > 0:
+                heard = min(heard, float(target["duration"]))
+            events.append({"listen_id": listen_id, "ts": min(float(started), now),
+                           "listened": heard, "completed": entry.get("completed") is True,
+                           "began": entry.get("began") is not False,
+                           "ref": target["ref"], "track_index": target["track_index"],
+                           "record_key": target["record_key"], "request_id": target["request_id"]})
+        accepted, duplicates = play_events.record_reported(device_id, events)
+        return self.json_response({"accepted": accepted, "duplicates": duplicates, "unknown": unknown})
 
     def replica_allowed(self):
         device = device_store.verify(self._presented_cookie())

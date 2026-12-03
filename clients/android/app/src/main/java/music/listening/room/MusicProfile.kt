@@ -32,7 +32,7 @@ internal fun RoomUi.showMusicProfile(
     val style = SongDetailsStyle(this)
     val content = style.column()
     val profileTitle = heading("Music profile", 23f)
-    val scroll = ScrollView(activity).apply {
+    val scroll = (if (eInk) InkScroll(activity) else ScrollView(activity)).apply {
         if (eInk) overScrollMode = View.OVER_SCROLL_NEVER
         addView(content)
     }
@@ -239,6 +239,15 @@ internal fun RoomUi.showMusicProfile(
         val tracks = profile.optJSONArray("tracks") ?: JSONArray()
         val album = profile.optString("kind") == "album"
         val ready = (0 until tracks.length()).map(tracks::getJSONObject).mapNotNull(::playableProfileRef)
+        if (album && activity is RoomActivity && tracks.length() > 0) {
+            val members = (0 until tracks.length()).map { index ->
+                val track = tracks.getJSONObject(index)
+                JSONObject().put("ref", playableProfileRef(track)?.toString() ?: track.optString("track_id"))
+                    .put("title", track.optString("title")).put("artist", track.optString("artist"))
+            }
+            val albumId = profile.optString("id").ifBlank { profile.optString("artist") + "/" + profile.optString("title") }
+            content.section(activity.saveControl(room, "album:$albumId", profile.optString("title")) { members })
+        }
         if (album && ready.size > 1) content.section(button("Play available tracks", solid = true) {
             dialog?.dismiss()
             playback("play_album", JSONObject().put("track_ids", JSONArray(ready)))

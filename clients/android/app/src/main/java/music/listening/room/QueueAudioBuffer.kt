@@ -23,6 +23,23 @@ internal class QueueAudioBuffer(context: Context) {
         listFiles()?.forEach { it.delete() }
     }
     private val worker = Executors.newSingleThreadExecutor()
+    private val recentWorker = Executors.newSingleThreadExecutor()
+    private var recent: Pair<String, (java.io.InputStream) -> Unit>? = null
+
+    fun recordRecent(record: () -> Unit) { recentWorker.execute(record) }
+
+    @Synchronized fun remember(url: String, save: (java.io.InputStream) -> Unit) {
+        recent = url to save
+        files[url]?.let { promote(url, it) }
+    }
+
+    private fun promote(url: String, file: File) {
+        val (expected, save) = recent ?: return
+        if (url != expected) return
+        val stream = runCatching { file.inputStream() }.getOrNull() ?: return
+        recent = null
+        recentWorker.execute { stream.use { runCatching { save(it) } } }
+    }
     private val files = mutableMapOf<String, File>()
     private val unavailable = mutableSetOf<String>()
     private var wanted = emptyList<String>()
@@ -75,7 +92,10 @@ internal class QueueAudioBuffer(context: Context) {
                     transfer = null
                     fetching = null
                     if (cached != null) {
-                        if (!closed && url in wanted) files[url] = cached else cached.delete()
+                        if (!closed && url in wanted) {
+                            files[url] = cached
+                            promote(url, cached)
+                        } else cached.delete()
                     } else if (!closed && url in wanted) unavailable += url
                 }
             }
@@ -114,7 +134,7 @@ internal class QueueAudioBuffer(context: Context) {
                         if (size > remaining) return null
                         output.write(bytes, 0, count)
                     }
-                    complete = size > 0L
+                    complete = size > 0L && (body.contentLength() < 0 || body.contentLength() == size)
                 }
                 return scratch.takeIf { complete }
             } finally {
@@ -128,6 +148,8 @@ internal class QueueAudioBuffer(context: Context) {
         wanted = emptyList()
         transfer?.cancel()
         worker.shutdownNow()
+        recent = null
+        recentWorker.shutdown()
         files.values.forEach { it.delete() }
         files.clear()
     }

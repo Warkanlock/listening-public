@@ -39,9 +39,10 @@ class RoomPlayback : MediaSessionService() {
 
         private var instance: RoomPlayback? = null
         fun phoneSnapshot(device: String): JSONObject = instance?.takeIf { it.room?.id == device }?.let {
-            JSONObject().put("current", it.phoneTrack).put("current_ref", it.phoneTrack?.optString("key"))
+            JSONObject().put("private_playback", true).put("version", it.phoneQueueVersion).put("current", it.phoneTrack).put("current_ref", it.phoneTrack?.let { track -> track.optString("key").ifBlank { track.optString("id") } })
                 .put("playing", it.player.playWhenReady && it.player.playbackState != Player.STATE_ENDED)
-                .put("position", it.player.currentPosition / 1000.0)
+                .put("position", it.player.currentPosition / 1000.0).put("offline_notice", it.phoneNotice)
+                .put("upcoming", JSONArray(it.phoneQueue.orEmpty().drop(it.queueIndex + 1)))
         } ?: JSONObject()
         fun bufferedSnapshot(device: String): JSONObject? = instance?.takeIf {
             it.room?.id == device && it.offline != null
@@ -61,6 +62,20 @@ class RoomPlayback : MediaSessionService() {
             } ?: return false
             playback.saveFavorite(target, song, favorite, completed)
             return true
+        }
+
+        /** The owner has confirmed deletion of this replica. Its receipts are being erased too. */
+        internal fun discardLibrary(library: PhoneLibrary) {
+            val service = instance?.takeIf { it.phone === library } ?: return
+            service.playbackEpoch++
+            service.joined = false
+            service.main.removeCallbacks(service.poll)
+            service.phone = null
+            service.phoneListenKey = null
+            service.phoneTrack = null
+            service.phoneQueue = null
+            service.offline = null
+            service.player.stop()
         }
 
         fun bufferedTracks(device: String): Int =
@@ -131,8 +146,71 @@ class RoomPlayback : MediaSessionService() {
         val finished: JSONObject? = null
     )
 
+    // The open phone listen (ADR 0017): the song playing from the phone
+    // copy, when it started, and whether it is ending on its own.
+    private var phoneListenKey: String? = null
+    private var phoneListenStarted = 0.0
+    private var phoneEnded = false
+
+    private var phoneQueue: List<JSONObject>? = null
+    private var queueIndex = 0
+    private var phoneQueueVersion = 0L
+    private var phoneNotice = ""
+    private var unseenQueueCount = 0
+    private var beganOnPhone = true
+    private var roomTrackStarted = 0.0
+    private var elapsedHeard = 0L
+    private var playingSince: Long? = null
+
+    private fun clockPlaying(playing: Boolean) {
+        val now = SystemClock.elapsedRealtime()
+        playingSince?.let { elapsedHeard += now - it }
+        playingSince = if (playing) now else null
+    }
+
+    private val reachabilityListener: () -> Unit = {
+        main.post { if (!closed && RoomReachability.offline) takeQueueOffline() }
+    }
+
+    private fun takeQueueOffline() {
+        val library = phone?.takeIf { it.enabled } ?: return
+        val target = room ?: return
+        val value = snapshot ?: return
+        val current = value.optJSONObject("current") ?: return
+        if (radioDevice != null || phoneTrack != null || activeRef == null || !joined || yieldedToOtherPlayer) return
+        val buffered = offline
+        convertBuffered(library)
+        val upcoming = value.optJSONArray("upcoming") ?: JSONArray()
+        unseenQueueCount = (value.optInt("queue_length") - upcoming.length()).coerceAtLeast(0)
+        phoneQueue = listOf(current) + (0 until upcoming.length()).mapNotNull(upcoming::optJSONObject)
+        queueIndex = 0
+        phoneQueueVersion++
+        phoneNotice = ""
+        phoneTrack = current
+        phoneListenKey = if (buffered?.finished != null) null else library.catalogTrack(current)?.getString("key")
+        phoneListenStarted = roomTrackStarted
+        beganOnPhone = buffered?.advances?.isNotEmpty() == true
+        playbackEpoch++
+        rejoining = false
+        joined = false
+        main.removeCallbacks(poll)
+        val cached = cachedAudio(target, current, activeProfile)
+        if (cached != null && activeUri != cached && player.playbackState != Player.STATE_ENDED) {
+            val playing = player.playWhenReady
+            loadTrack(current, cached, player.currentPosition)
+            player.playWhenReady = playing
+        }
+        while (pendingControls.isNotEmpty()) {
+            val (op, fields) = pendingControls.removeFirst()
+            if (op in setOf("pause", "resume", "seek", "next", "previous")) playOnPhone(library, op, fields)
+        }
+        notifyActivity()
+    }
+
     override fun onCreate() {
         super.onCreate()
+        RoomReachability.attach(this)
+        RoomReachability.addListener(reachabilityListener)
         room = Room.load(this)
         buffer = QueueAudioBuffer(this)
         phone = room?.let { PhoneLibrary.get(this, it.replicaId) }
@@ -147,6 +225,7 @@ class RoomPlayback : MediaSessionService() {
             setWakeMode(C.WAKE_MODE_LOCAL)
         }
         player.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) = clockPlaying(isPlaying)
             override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
                 embeddedDevice = room?.id
                 embeddedRef = player.currentMediaItem?.mediaId
@@ -169,6 +248,7 @@ class RoomPlayback : MediaSessionService() {
                     return
                 }
                 if (state == Player.STATE_ENDED && phoneTrack != null) {
+                    phoneEnded = true
                     command("next")
                     return
                 }
@@ -201,7 +281,7 @@ class RoomPlayback : MediaSessionService() {
                 }
                 val target = room
                 val track = snapshot?.optJSONObject("current")
-                if (target != null && phoneTrack == null && track != null && activeUri?.scheme != "file") {
+                if (target != null && phoneTrack == null && track != null && activeUri?.scheme in setOf("http", "https")) {
                     val cached = cachedAudio(target, track, activeProfile)
                     if (cached != null) {
                         val position = player.currentPosition
@@ -210,6 +290,17 @@ class RoomPlayback : MediaSessionService() {
                         player.playWhenReady = playing
                         return
                     }
+                }
+                if (phoneTrack == null && activeRef != null && room != null && phone?.enabled == true &&
+                    error.errorCode in setOf(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)) {
+                    RoomReachability.noteFailure()
+                    takeQueueOffline()
+                }
+                if (phoneTrack != null && activeUri?.scheme in setOf("http", "https") && phoneQueue != null) {
+                    phoneEnded = false
+                    command("next")
+                    return
                 }
                 joined = false
                 notifyActivity(if (phoneTrack != null) "This saved song could not be played." else
@@ -224,6 +315,12 @@ class RoomPlayback : MediaSessionService() {
             }
             override fun seekTo(positionMs: Long) = seekRoom(positionMs)
             override fun seekTo(mediaItemIndex: Int, positionMs: Long) = seekRoom(positionMs)
+            override fun getAvailableCommands(): Player.Commands = super.getAvailableCommands().buildUpon()
+                .addAll(Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_PREVIOUS,
+                    Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM).build()
+            override fun isCommandAvailable(command: Int) = availableCommands.contains(command)
+            override fun seekToNextMediaItem() = command("next")
+            override fun seekToPreviousMediaItem() = command("previous")
             override fun seekToNext() = command("next")
             override fun seekToPrevious() = command("previous")
         }
@@ -298,6 +395,11 @@ class RoomPlayback : MediaSessionService() {
                     leaveRadio()
                     yieldedToOtherPlayer = false
                     joined = true
+                    phone?.let { closePhoneListen(it, false) }
+                    phoneTrack = null
+                    phoneQueue = null
+                    phoneNotice = ""
+                    activeRef = null
                     receiveSnapshot(target, value)
                     val track = value.optJSONObject("current")?.optString("title").orEmpty()
                     notifyActivity(notice = if (track.isBlank()) "Mix started." else "Mix started · $track")
@@ -317,6 +419,10 @@ class RoomPlayback : MediaSessionService() {
         radioErrors = 0
         yieldedToOtherPlayer = false
         joined = false
+        phone?.let { library ->
+            if (phoneListenKey != null) closePhoneListen(library, completed = false)
+            convertBuffered(library)
+        }
         offline = null
         rejoining = false
         pendingControls.clear()
@@ -326,6 +432,8 @@ class RoomPlayback : MediaSessionService() {
         activeRef = null
         activeUri = null
         phoneTrack = null
+        phoneQueue = null
+        phoneNotice = ""
         return epoch
     }
 
@@ -552,9 +660,21 @@ class RoomPlayback : MediaSessionService() {
             return
         }
         val library = phone
-        if (library != null && library.local) {
+        val privateControl = phoneTrack != null && op in setOf("pause", "resume", "seek", "next", "previous", "snapshot", "jump")
+        if (library?.enabled == true && (fields.has("key") || privateControl || library.local)) {
+            // A play that starts from the phone copy supersedes any
+            // buffered room session still waiting to reconcile (ADR 0017).
+            if (offline != null) convertBuffered(library)
+            joined = false
             playOnPhone(library, op, fields)
             return
+        }
+        if (phoneTrack != null) {
+            library?.let { closePhoneListen(it, false) }
+            phoneTrack = null
+            phoneQueue = null
+            phoneNotice = ""
+            activeRef = null
         }
         val next = snapshot?.optJSONArray("upcoming")?.optJSONObject(0)
         val cachedBoundary = op == "next" && fields.has("expected_ref") && next != null &&
@@ -576,7 +696,12 @@ class RoomPlayback : MediaSessionService() {
                 if (op == "snapshot") target.session() else target.action(op, fields)
             }
             main.post {
-                if (closed || epoch != playbackEpoch || yieldedToOtherPlayer || phone?.local == true) return@post
+                if (closed || yieldedToOtherPlayer) return@post
+                if (epoch != playbackEpoch || phoneTrack != null || phone?.local == true) {
+                    if (epoch + 1 == playbackEpoch && phoneQueue != null && result.exceptionOrNull() is RoomUnreachable &&
+                        op in setOf("pause", "resume", "next", "previous", "seek")) phone?.let { playOnPhone(it, op, fields) }
+                    return@post
+                }
                 result.onSuccess { receiveSnapshot(target, it) }.onFailure {
                     val current = snapshot?.optJSONObject("current")
                     val cached = current?.let { track -> cachedAudio(target, track, activeProfile) }
@@ -621,6 +746,9 @@ class RoomPlayback : MediaSessionService() {
             remote.opt("current_ref") != local.base.opt("current_ref") ||
             remote.optLong("occurrence") != local.base.optLong("occurrence") ||
             !remote.optBoolean("output_selected", true)) {
+            // The room will not reconcile this buffered session: its
+            // advances become listen-log rows instead of vanishing (ADR 0017).
+            phone?.let { convertBuffered(it) }
             offline = null
             applySnapshot(target, remote)
             return
@@ -662,33 +790,126 @@ class RoomPlayback : MediaSessionService() {
         }
     }
 
+    private fun closePhoneListen(library: PhoneLibrary, completed: Boolean) {
+        val key = phoneListenKey ?: return
+        phoneListenKey = null
+        clockPlaying(false)
+        library.logListen(key, phoneListenStarted, elapsedHeard / 1000.0, completed, beganOnPhone)
+        elapsedHeard = 0L
+    }
+
+    private fun openPhoneListen(library: PhoneLibrary, track: JSONObject) {
+        closePhoneListen(library, completed = phoneEnded)
+        phoneEnded = false
+        elapsedHeard = 0
+        playingSince = null
+        beganOnPhone = true
+        phoneListenKey = track.optString("key").ifBlank { library.catalogTrack(track)?.getString("key") }
+        phoneListenStarted = System.currentTimeMillis() / 1000.0
+    }
+
+    /**
+     * A buffered room session that will never reconcile still heard real
+     * songs: each boundary it crossed becomes a listen-log row (ADR 0017).
+     * The first track began live, so the room already holds its start and
+     * only its terminal is reported (began = false).
+     */
+    private fun convertBuffered(library: PhoneLibrary) {
+        val session = offline ?: return
+        offline = null
+        val current = session.base.optJSONObject("current") ?: return
+        val upcoming = session.base.optJSONArray("upcoming")
+        val tracks = mutableListOf(current)
+        if (upcoming != null) for (i in 0 until upcoming.length())
+            upcoming.optJSONObject(i)?.let(tracks::add)
+        val boundaries = session.advances + listOfNotNull(session.finished)
+        if (boundaries.isEmpty()) return
+        var start = System.currentTimeMillis() / 1000.0 -
+            boundaries.sumOf { it.optDouble("position", 0.0) }
+        boundaries.forEachIndexed { index, boundary ->
+            val track = tracks.getOrNull(index) ?: return@forEachIndexed
+            val heard = boundary.optDouble("heard", 0.0)
+            val identity = library.catalogTrack(track)?.getString("key")
+            if (identity != null) library.logListen(identity, boundary.optDouble("started", start), heard,
+                boundary.optBoolean("natural"), began = index > 0)
+            start += heard
+        }
+    }
+
     private fun playOnPhone(library: PhoneLibrary, op: String, fields: JSONObject) {
-        val key = phoneTrack?.optString("key").orEmpty()
+        val key = phoneTrack?.let { it.optString("key").ifBlank { it.optString("id") } }.orEmpty()
         when (op) {
-            "play", "next", "previous" -> {
-                val track = when (op) {
+            "play", "next", "previous", "jump" -> {
+                if (op == "jump" && (fields.optLong("expected_version", -1) != phoneQueueVersion ||
+                    fields.optInt("index", -1) !in 0 until ((phoneQueue?.size ?: 0) - queueIndex - 1))) return
+                if (op == "play") {
+                    phoneQueue = when {
+                        fields.has("collection") -> library.collectionTracks(fields.getString("collection"))
+                        fields.optBoolean("mix") -> library.offlineMix()
+                        fields.optBoolean("recent") -> library.recentListens()
+                        else -> null
+                    }
+                    phoneQueueVersion++
+                    unseenQueueCount = 0
+                    val requested = fields.optInt("membership_position", -1)
+                    queueIndex = if (phoneQueue?.getOrNull(requested)?.optString("key") == fields.optString("key")) requested
+                        else phoneQueue?.indexOfFirst { it.optString("key") == fields.optString("key") } ?: 0
+                    phoneNotice = ""
+                }
+                val queue = phoneQueue
+                val step = when (op) { "previous" -> -1; "jump" -> fields.getInt("index") + 1; else -> 1 }
+                val track = if (op != "play" && queue != null) {
+                    var index = queueIndex + step
+                    if (phoneNotice.isNotBlank() && op == "next") {
+                        while (index in queue.indices && localUri(queue[index]) == null) index++
+                    }
+                    queue.getOrNull(index)?.let { candidate ->
+                        if (localUri(candidate) != null) {
+                            queueIndex = index
+                            phoneQueueVersion++
+                            phoneNotice = ""
+                            candidate
+                        } else {
+                            val later = queue.drop(index + 1).any { localUri(it) != null }
+                            phoneNotice = candidate.optString("title") + " isn’t saved." +
+                                if (later) " Press Next for the next saved song." else " Reconnect or choose another song."
+                            notifyActivity(phoneNotice)
+                            null
+                        }
+                    }
+                } else when (op) {
                     "play" -> library.playing(fields.optString("key"))
                     "next" -> library.playing(key, 1)
                     else -> library.playing(key, -1)
                 }
                 if (track == null) {
-                    if (op == "previous") player.seekTo(0) else player.pause()
+                    if (op == "previous") player.seekTo(0)
+                    else {
+                        closePhoneListen(library, completed = phoneEnded)
+                        if (phoneNotice.isBlank() && unseenQueueCount > 0)
+                            phoneNotice = "Reconnect to load the remaining $unseenQueueCount queued songs."
+                        notifyActivity(phoneNotice)
+                        phoneEnded = false
+                        player.pause()
+                    }
                     return
                 }
-                val item = MediaItem.Builder().setMediaId(track.getString("key"))
-                    .setUri(Uri.parse("replica:///audio/" + track.getString("local_hash")))
-                    .setMediaMetadata(MediaMetadata.Builder().setTitle(track.getString("title"))
-                        .setArtist(track.optString("artist")).build()).build()
-                val factory = DefaultMediaSourceFactory(this).setDataSourceFactory(DataSource.Factory { PhoneAudio(library) })
+                openPhoneListen(library, track)
+                val uri = localUri(track) ?: return
                 track.remove("cover")
                 phoneTrack = track
                 activeRef = null
-                player.setMediaSource(factory.createMediaSource(item))
-                player.prepare()
+                joined = false
+                loadTrack(track, uri, 0)
                 player.play()
             }
             "pause" -> player.pause()
-            "resume" -> { if (player.playbackState == Player.STATE_ENDED) player.seekTo(0); player.play() }
+            "resume" -> {
+                if (phoneListenKey == null) phoneTrack?.let { openPhoneListen(library, it) }
+                if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
+                phoneNotice = ""
+                player.play()
+            }
             "seek" -> {
                 if (fields.has("expected_ref") && fields.optString("expected_ref") != key) return
                 player.seekTo((fields.getDouble("position") * 1000).toLong())
@@ -699,15 +920,31 @@ class RoomPlayback : MediaSessionService() {
 
     private var activeProfile = MobileAudio.Original
 
-    private fun cachedAudio(target: Room, track: JSONObject, profile: MobileAudio): Uri? =
-        buffer.file(target.playbackAudioUrl(track.getString("audio"), profile))?.let(Uri::fromFile)
+    private fun cachedAudio(target: Room, track: JSONObject, profile: MobileAudio): Uri? {
+        val audio = track.optString("audio")
+        if (audio.isBlank()) return null
+        buffer.file(target.playbackAudioUrl(audio, profile))?.let { return Uri.fromFile(it) }
+        val library = phone?.takeIf { it.enabled } ?: return null
+        val hash = library.catalogTrack(track)?.optString("local_hash")?.takeIf { it.isNotEmpty() } ?: return null
+        return Uri.parse("replica:///audio/$hash")
+    }
+
+    private fun localUri(track: JSONObject): Uri? {
+        val hash = track.optString("local_hash")
+        if (hash.isNotBlank() && phone?.has(hash) == true) return Uri.parse("replica:///audio/$hash")
+        return room?.let { cachedAudio(it, track, activeProfile) }
+    }
 
     private fun loadTrack(track: JSONObject, uri: Uri, position: Long) {
-        val item = MediaItem.Builder().setMediaId(track.get("id").toString()).setUri(uri)
+        val item = MediaItem.Builder().setMediaId(track.optString("key").ifBlank { track.optString("id") }).setUri(uri)
             .setMediaMetadata(MediaMetadata.Builder().setTitle(track.getString("title"))
                 .setArtist(track.optString("artist")).build()).build()
         activeUri = uri
-        player.setMediaItem(item, position)
+        if (uri.scheme == "replica") {
+            val library = requireNotNull(phone)
+            val factory = DefaultMediaSourceFactory(this).setDataSourceFactory(DataSource.Factory { PhoneAudio(library) })
+            player.setMediaSource(factory.createMediaSource(item), position)
+        } else player.setMediaItem(item, position)
         player.prepare()
     }
 
@@ -724,7 +961,8 @@ class RoomPlayback : MediaSessionService() {
                 val queue = value.getJSONArray("upcoming")
                 val next = queue.optJSONObject(0)
                 val cached = next?.let { cachedAudio(target, it, activeProfile) }
-                val boundary = JSONObject().put("position", player.currentPosition / 1000.0)
+                clockPlaying(player.isPlaying)
+                val boundary = JSONObject().put("heard", elapsedHeard / 1000.0).put("started", roomTrackStarted).put("position", player.currentPosition / 1000.0)
                     .put("natural", fields.has("expected_ref"))
                 if (value.optInt("queue_length") == 0) {
                     player.pause()
@@ -747,6 +985,8 @@ class RoomPlayback : MediaSessionService() {
                     updated.put("current", next).put("current_ref", activeRef).put("occurrence", occurrence)
                         .put("upcoming", remaining).put("queue_length", value.optInt("queue_length") - 1)
                         .put("playing", true)
+                    elapsedHeard = 0
+                    roomTrackStarted = System.currentTimeMillis() / 1000.0
                     loadTrack(next, cached, 0)
                     player.play()
                 }
@@ -816,6 +1056,18 @@ class RoomPlayback : MediaSessionService() {
         val nextOccurrence = value.optLong("occurrence", -1L)
         val profile = MobileAudio.load(this)
         if (ref != activeRef || nextOccurrence != occurrence || profile != activeProfile || player.playerError != null) {
+            if (ref != activeRef || nextOccurrence != occurrence) {
+                elapsedHeard = 0
+                playingSince = if (player.isPlaying) SystemClock.elapsedRealtime() else null
+                roomTrackStarted = System.currentTimeMillis() / 1000.0
+                phone?.takeIf { it.enabled }?.let { library ->
+                    val heard = JSONObject(track.toString())
+                    buffer.recordRecent { library.heardInRoom(heard) }
+                    if (profile == MobileAudio.Original) buffer.remember(target.playbackAudioUrl(track.getString("audio"), profile)) {
+                        library.keepBuffered(target, heard, it)
+                    }
+                }
+            }
             activeRef = ref
             activeProfile = profile
             occurrence = nextOccurrence
@@ -838,12 +1090,19 @@ class RoomPlayback : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        RoomReachability.removeListener(reachabilityListener)
         instance = null
         embeddedDevice = null
         embeddedRef = null
         embeddedBytes = null
         closed = true
         joined = false
+        // Settle the phone's own record before the player goes away (ADR 0017).
+        phone?.let { library ->
+            if (phoneListenKey != null)
+                closePhoneListen(library, completed = player.playbackState == Player.STATE_ENDED)
+            if (offline != null) convertBuffered(library)
+        }
         if (radioRoom != null) {
             reportRadioPresence(false)
             radioRoom = null

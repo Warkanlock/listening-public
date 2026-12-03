@@ -20,6 +20,12 @@ Recording is best-effort by design: a state-database hiccup must
 never break the room's playback, so ``record`` swallows
 ``sqlite3.Error`` with one warning line to stderr (the plan 022
 one-line failure discipline) and the play goes on unrecorded.
+
+Listens a paired phone heard away from the room arrive later, in
+batches, through ``record_reported`` (ADR 0017): the phone's own
+timestamps, the same started/terminal row pair a live play makes,
+and a receipt per listen identity so a retried batch never counts
+a song twice.
 """
 
 import sqlite3
@@ -45,6 +51,11 @@ CREATE INDEX IF NOT EXISTS play_events_record_key
     ON play_events (record_key, ts);
 CREATE INDEX IF NOT EXISTS play_events_ts
     ON play_events (ts);
+CREATE TABLE IF NOT EXISTS reported_listens (
+    listen_id TEXT PRIMARY KEY,
+    device_id TEXT,
+    received_ts REAL NOT NULL
+);
 """
 
 
@@ -59,7 +70,10 @@ class PlayEventsStore:
 
     def record(self, kind, ref, track_index=None, record_key=None,
                request_id=None, device_id=None, listened=None) -> None:
-        """Append one event, stamped now. Never raises sqlite3.Error."""
+        """Append one event, stamped now.
+
+        Never raises sqlite3.Error.
+        """
         try:
             connection = self._connect()
             try:
@@ -67,14 +81,66 @@ class PlayEventsStore:
                     "INSERT INTO play_events (ts, kind, ref, track_index, "
                     "record_key, request_id, device_id, listened) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (time.time(), kind, str(ref), track_index, record_key,
-                     request_id, device_id, listened))
+                    (time.time(), kind, str(ref),
+                     track_index, record_key, request_id, device_id, listened))
                 connection.commit()
             finally:
                 connection.close()
         except sqlite3.Error as error:
             print(f"Play event not recorded ({kind} {ref}): {error}",
                   file=sys.stderr, flush=True)
+
+    def record_reported(self, device_id, events):
+        """Record a phone's offline listens (ADR 0017).
+
+        Each event is a dict with listen_id, ts, listened, completed
+        and the resolved row shape (ref, track_index, record_key,
+        request_id). A new listen lands as the started/terminal pair
+        a live play makes, the terminal stamped ts + listened. A
+        listen with began False was already started live (a buffered
+        queue track the room saw begin), so only its terminal lands.
+        A listen whose id already has a receipt is a duplicate and
+        records nothing. The batch is one transaction: on a database
+        error nothing is kept, the phone still holds its log, and
+        the next sync retries the whole batch.
+
+        Returns (accepted_ids, duplicate_ids).
+        """
+        accepted, duplicates = [], []
+        try:
+            connection = self._connect()
+            try:
+                with connection:
+                    for event in events:
+                        cursor = connection.execute(
+                            "INSERT OR IGNORE INTO reported_listens "
+                            "(listen_id, device_id, received_ts) VALUES (?, ?, ?)",
+                            (event["listen_id"], device_id, time.time()))
+                        if not cursor.rowcount:
+                            duplicates.append(event["listen_id"])
+                            continue
+                        listened = max(0.0, float(event["listened"]))
+                        shape = (event["ref"], event["track_index"],
+                                 event["record_key"], event["request_id"], device_id)
+                        if event.get("began", True):
+                            connection.execute(
+                                "INSERT INTO play_events (ts, kind, ref, track_index, "
+                                "record_key, request_id, device_id, listened) "
+                                "VALUES (?, 'started', ?, ?, ?, ?, ?, NULL)",
+                                (float(event["ts"]), *shape))
+                        connection.execute(
+                            "INSERT INTO play_events (ts, kind, ref, track_index, "
+                            "record_key, request_id, device_id, listened) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                            (float(event["ts"]) + listened,
+                             "completed" if event["completed"] else "skipped", *shape, listened))
+                        accepted.append(event["listen_id"])
+            finally:
+                connection.close()
+        except sqlite3.Error as error:
+            print(f"Reported listens not recorded: {error}", file=sys.stderr, flush=True)
+            return [], []
+        return accepted, duplicates
 
     def recent_started(self, limit) -> list:
         """The newest `started` events, newest first, as dicts."""
