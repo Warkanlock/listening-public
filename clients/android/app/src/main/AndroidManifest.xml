@@ -28,7 +28,7 @@
             </intent-filter>
         </activity>
         <activity android:name=".CardActivity" android:exported="false" />
-        <activity android:name=".CardSaveActivity" android:exported="false" />
+        <activity android:name=".CardSaveActivity" android:exported="false" android:enableOnBackInvokedCallback="true" />
         <service android:name="androidx.work.impl.foreground.SystemForegroundService" android:foregroundServiceType="dataSync" />
         <service android:name=".CardPlaylistTransfer" android:exported="false" android:foregroundServiceType="dataSync" />
         <service android:name=".ReplicaJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false" />

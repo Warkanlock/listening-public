@@ -21,6 +21,33 @@ internal data class CardEntry(val id: String, val name: String, val folder: Bool
         .replace(Regex("""(?: \[mp3-[a-f0-9]{64}\])? \[([a-f0-9]{20}|[a-f0-9]{64})\]( \(\d+\))?$"""), "")
 }
 
+internal data class SavedCardSong(
+    val title: String, val artist: String, val memberId: String?, val audio: CardEntry?, val available: Boolean,
+) {
+    fun status(transfer: PlaylistSaveProgress?): String = when {
+        audio != null -> "Ready offline"
+        memberId != null && memberId == transfer?.trackId -> "Saving…"
+        !available -> "Waiting for room audio"
+        transfer != null -> "Queued"
+        else -> "Not yet saved"
+    }
+}
+
+internal data class SavedCardPlaylist(
+    val name: String, val marker: String?, val target: PlaylistSaveTarget?, val songs: List<SavedCardSong>,
+    val awaitingRoster: Boolean = false,
+) {
+    val ready = songs.count { it.audio != null }
+    val id = target?.let { CardPlaylistTransfer.statusKey(it.replica, it.key, it.card) } ?: requireNotNull(marker)
+
+    fun countLabel(live: PlaylistSaveProgress?): String = when {
+        target == null || (awaitingRoster && songs.isNotEmpty()) -> if (ready == 1) "1 saved song" else "$ready saved songs"
+        awaitingRoster && songs.isEmpty() -> if (live?.queued == true) "Queued for microSD" else "Waiting for playlist songs"
+        songs.isEmpty() -> "Empty playlist"
+        else -> "$ready of ${songs.size} songs ready"
+    }
+}
+
 internal object CardPlaylistStorage {
     fun savedTree(prefs: SharedPreferences): Uri? =
         (prefs.getString("saved_browse_tree", null) ?: prefs.getString("sd_tree", null)
@@ -52,37 +79,91 @@ internal object CardPlaylistStorage {
         } ?: throw IOException("Music folder unavailable")
     }
 
-    fun tracks(resolver: ContentResolver, tree: Uri, playlist: CardEntry, audio: Map<String, CardEntry>): List<CardEntry> {
+    private fun manifestSongs(resolver: ContentResolver, tree: Uri, playlist: CardEntry,
+                              audio: Map<String, CardEntry>): List<SavedCardSong>? {
         val uri = DocumentsContract.buildDocumentUriUsingTree(tree, playlist.id)
-        return resolver.openInputStream(uri)?.bufferedReader()?.use { input ->
-            if (input.readLine() != "#EXTM3U" || input.readLine() != "#LISTENING-PLAYLIST") emptyList()
-            else input.lineSequence().mapNotNull(audio::get).filter { it.size != 0L }.toList()
-        } ?: throw IOException("Playlist file unavailable")
+        val stream = resolver.openInputStream(uri) ?: throw IOException("Playlist file unavailable")
+        return stream.bufferedReader().use { input ->
+            if (input.readLine() != "#EXTM3U" || input.readLine() != "#LISTENING-PLAYLIST") return@use null
+            buildList {
+                var member: String? = null
+                for (line in input.lineSequence()) {
+                    if (line.startsWith("#LISTENING-TRACK ")) member = line.substringAfter(' ')
+                    else if (!line.startsWith('#')) {
+                        audio[line]?.takeIf { it.size != 0L }?.let {
+                            val title = it.title
+                            add(SavedCardSong(title.substringAfter(" - "), title.substringBefore(" - ", ""), member, it, true))
+                        }
+                        member = null
+                    }
+                }
+            }
+        }
+    }
+
+    fun tracks(resolver: ContentResolver, tree: Uri, playlist: CardEntry, audio: Map<String, CardEntry>): List<CardEntry> =
+        manifestSongs(resolver, tree, playlist, audio).orEmpty().mapNotNull { it.audio }
+
+    fun savedPlaylists(context: Context, tree: Uri, signal: CancellationSignal? = null): List<SavedCardPlaylist> {
+        val resolver = context.contentResolver
+        val files = playlistEntries(resolver, tree, DocumentsContract.getTreeDocumentId(tree), signal)
+        val audio = files.filter { !it.folder && !it.playlist && it.size != 0L }.associateBy { it.name }
+        val manifests = mutableMapOf<String, SavedCardPlaylist>()
+        for (file in files.filter { it.playlist }) {
+            signal?.throwIfCanceled()
+            val marker = requireNotNull(file.marker)
+            val songs = try { manifestSongs(resolver, tree, file, audio) ?: continue } catch (_: FileNotFoundException) { continue }
+            if (songs.isNotEmpty() || marker !in manifests) manifests[marker] = SavedCardPlaylist(file.title, marker, null, songs)
+        }
+        val playlists = mutableListOf<SavedCardPlaylist>()
+        for (saved in CardSavedCatalog.read(context, tree)) {
+            signal?.throwIfCanceled()
+            val published = manifests.remove(saved.marker)
+            if (saved.completed && saved.songs.isNotEmpty() && published == null) continue
+            val old = published?.songs.orEmpty()
+            val byMember = old.filter { it.memberId != null }.associateBy { it.memberId }
+            val songs = saved.songs.map {
+                val track = when {
+                    it.rejected -> null
+                    it.file != null -> audio[it.file]
+                    else -> byMember[it.id]?.audio
+                }
+                SavedCardSong(it.title, it.artist, it.id, track, it.available)
+            }
+            val known = songs.mapNotNullTo(mutableSetOf()) { it.audio?.id }
+            for (member in saved.songs) {
+                if (member.rejected) byMember[member.id]?.audio?.id?.let(known::add)
+            }
+            val retained = when {
+                !saved.hasRoster -> old
+                songs.isEmpty() -> emptyList()
+                else -> old.filter { it.memberId == null && it.audio?.id !in known }
+            }
+            playlists += SavedCardPlaylist(saved.name, saved.marker, saved.target, songs + retained, !saved.hasRoster)
+        }
+        return (playlists + manifests.values).sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
     }
 
     fun summary(context: Context): String {
         val prefs = context.getSharedPreferences("card", Context.MODE_PRIVATE)
         val tree = savedTree(prefs) ?: return "Choose a Music folder"
         return try {
-            val resolver = context.contentResolver
-            val files = playlistEntries(resolver, tree, DocumentsContract.getTreeDocumentId(tree))
-            val audio = files.filter { !it.folder && !it.playlist }.associateBy { it.name }
-            val playlists = mutableSetOf<String>()
-            val songs = mutableMapOf<String, CardEntry>()
-            for (file in files.filter { it.playlist }) {
-                val present = try { tracks(resolver, tree, file, audio) } catch (_: FileNotFoundException) { continue }
-                if (present.isNotEmpty()) {
-                    playlists += requireNotNull(file.marker)
-                    present.forEach { songs[it.id] = it }
-                }
+            val playlists = savedPlaylists(context, tree).filter { it.target != null || it.ready > 0 }
+            if (playlists.isEmpty()) return "No saved playlists"
+            val count = if (playlists.size == 1) "1 playlist" else "${playlists.size} playlists"
+            val files = playlists.flatMap { it.songs }.mapNotNull { it.audio }.distinctBy { it.id }
+            val missing = playlists.flatMap { p ->
+                p.songs.filter { it.audio == null }.map { p.target?.replica to it.memberId }
+            }.distinct().size
+            val tracks = when {
+                missing > 0 -> "${files.size} of ${files.size + missing} songs ready"
+                files.isEmpty() -> if (playlists.any { it.awaitingRoster }) "Waiting for playlist songs" else "0 songs"
+                files.size == 1 -> "1 song"
+                else -> "${files.size} songs"
             }
-            if (songs.isEmpty()) "No saved playlists" else {
-                val size = if (songs.values.all { it.size != null })
-                    " · " + Formatter.formatShortFileSize(context, songs.values.sumOf { it.size!! }) else ""
-                val lists = if (playlists.size == 1) "1 playlist" else "${playlists.size} playlists"
-                val tracks = if (songs.size == 1) "1 song" else "${songs.size} songs"
-                "$lists · $tracks$size"
-            }
+            val size = if (files.isNotEmpty() && files.all { it.size != null })
+                " · " + Formatter.formatShortFileSize(context, files.sumOf { it.size!! }) else ""
+            "$count · $tracks$size"
         } catch (_: Exception) { "Music folder unavailable" }
     }
 }

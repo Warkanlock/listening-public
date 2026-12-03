@@ -13,7 +13,8 @@ import java.io.InputStream
 import java.security.MessageDigest
 
 internal open class CardTrackProblem(message: String, cause: Throwable? = null) : IOException(message, cause)
-internal data class CardMember(val id: String, val track: SaveTrack?)
+internal data class CardMember(val id: String, val track: SaveTrack?, val title: String = track?.title.orEmpty(),
+                              val artist: String = track?.artist.orEmpty())
 internal data class CardTrackList(val members: List<CardMember>) {
     val tracks = members.mapNotNull { it.track }
     val total get() = members.size
@@ -89,7 +90,8 @@ internal class CardSaves(private val resolver: ContentResolver, private val tree
 
     /** M3U comment lines bind verified files to room members even when the source goes offline. */
     fun saveMp3Playlist(room: Room, playlist: SavedPlaylist, source: CardTrackList,
-                        onEncoding: (Int) -> Unit = {}, onTrack: (String) -> Unit = {},
+                        onEncoding: (Int) -> Unit = {}, onTrack: (CardMember) -> Unit = {},
+                        previousFiles: Map<String, String> = emptyMap(), onFile: (String, String?) -> Unit = { _, _ -> },
                         progress: (Int) -> Unit): Int {
         val marker = playlistMarker(room.cardOrigin, playlist.key)
         val name = "${safe(playlist.name)} [$marker].m3u8"
@@ -109,20 +111,30 @@ internal class CardSaves(private val resolver: ContentResolver, private val tree
                 }
             }
         }
+        // A verified file can be published before the next ten-song M3U checkpoint.
+        for ((id, filename) in previousFiles) if (filename in files && filename.endsWith(".mp3")) {
+            local.putIfAbsent(id, filename)
+        }
         val verified = mutableMapOf<String, Boolean>()
         fun retainVerified(id: String) {
-            val filename = local[id] ?: return
+            val filename = local[id]
+            if (filename == null) {
+                if (id in previousFiles) onFile(id, null)
+                return
+            }
             val valid = verified.getOrPut(filename) {
                 val checksum = Regex("""\[([a-f0-9]{64})\]\.mp3$""").find(filename)?.groupValues?.get(1)
                 val uri = files[filename]?.uri
                 checksum != null && uri != null && resolver.openInputStream(uri)?.use(::hash) == checksum
             }
             if (!valid) local.remove(id)
+            onFile(id, local[id])
         }
         var retained = 0
+        val retainedIds = mutableSetOf<String>()
         for (member in source.members) {
             if (member.track != null) continue
-            retainVerified(member.id)
+            if (retainedIds.add(member.id)) retainVerified(member.id)
             if (member.id in local) retained++
         }
         var lastReported = 0
@@ -161,9 +173,10 @@ internal class CardSaves(private val resolver: ContentResolver, private val tree
             operation.check()
             val track = member.track ?: continue
             if (checked.add(member.id)) {
-                onTrack(track.title)
+                onTrack(member)
                 try {
                     local[member.id] = saveTrack(room, track, CardFormat.Mp3, onEncoding = onEncoding)
+                    onFile(member.id, local[member.id])
                 } catch (error: CardTrackProblem) {
                     retainVerified(member.id)
                     if (member.id in local) {
@@ -396,7 +409,8 @@ internal class CardSaves(private val resolver: ContentResolver, private val tree
                 for (index in 0 until rows.length()) {
                     val row = rows.getJSONObject(index)
                     val id = key(org.json.JSONArray(listOf(row.getString("id"), row.optString("artist"), row.getString("title"), row.optString("album"))).toString())
-                    members += CardMember(id, if (row.isNull("audio")) null else SaveTrack.from(row))
+                    members += CardMember(id, if (row.isNull("audio")) null else SaveTrack.from(row),
+                        row.getString("title"), row.optString("artist"))
                 }
                 offset += rows.length()
             } while (offset < total)
