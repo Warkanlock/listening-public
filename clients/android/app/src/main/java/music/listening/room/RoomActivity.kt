@@ -84,6 +84,7 @@ class RoomActivity : Activity() {
     }
     private var observedLibrary: PhoneLibrary? = null
     private var generation = 0
+    private var weeklyMix = "favorites"
     private var room: Room? = null
     private var screen = Screen.LISTEN
     private var artistPage: ArtistPage? = null
@@ -1494,7 +1495,7 @@ class RoomActivity : Activity() {
             }
             if (phone()?.local != true) {
                 add(Entry("Find music"))
-                add(shortcut(Screen.WEEKLY, "Your playlist for this week"))
+                add(shortcut(Screen.WEEKLY, "Choose this week’s discovery"))
                 add(shortcut(Screen.DISCOVER, "Find related recordings"))
                 add(Entry("Start listening"))
                 add(shortcut(Screen.RADIO, "Stations and continuous mixes"))
@@ -2242,7 +2243,25 @@ class RoomActivity : Activity() {
         }
         content.addView(actions, LinearLayout.LayoutParams(-1, -2))
         message("Loading this week’s playlist…")
-        load({ target.get("/api/discover/weekly") }) { playlist ->
+        val path = "/api/discover/weekly?mix=${Room.encode(weeklyMix)}"
+        load({ target.get(path) }) { playlist ->
+            val mix = playlist.optString("mix").ifBlank { null }
+            playlist.optJSONArray("discoveries")?.let { items ->
+                val choices = (0 until items.length()).map(items::getJSONObject)
+                val selected = choices.indexOfFirst { it.getString("id") == mix }
+                if (selected >= 0) {
+                    val current = choices[selected]
+                    content.addView(SongDetailsStyle(ui).link(current.getString("title")) {
+                        ui.choices(this, "Choose a weekly discovery", choices.map { item ->
+                            Entry(item.getString("title"), item.getString("description"),
+                                mark = if (item === current) Mark.CHECK else null) {
+                                weeklyMix = item.getString("id")
+                                show()
+                            }
+                        })
+                    }, 0)
+                }
+            }
             when (playlist.optString("state")) {
                 "building" -> {
                     message("Building this week’s playlist…")
@@ -2304,7 +2323,7 @@ class RoomActivity : Activity() {
                             if (editingPlaylist) return@iconButton
                             editingPlaylist = true
                             message("Queuing songs for download…")
-                            load({ target.requestWeeklySongs(pending.map { it.getString("id") }) },
+                            load({ target.requestWeeklySongs(pending.map { it.getString("id") }, mix) },
                                  finished = { editingPlaylist = false }) { result ->
                                 reload()
                                 val count = result.optInt("queued")
@@ -2381,7 +2400,7 @@ class RoomActivity : Activity() {
                                     if (!editingPlaylist) {
                                         editingPlaylist = true
                                         message("Removing song…")
-                                        load({ target.removeWeeklySong(track.getString("id"), playlist.getString("week"), removeKey) },
+                                        load({ target.removeWeeklySong(track.getString("id"), playlist.getString("week"), removeKey, mix) },
                                              finished = { editingPlaylist = false }) { reload() }
                                     }
                                 })

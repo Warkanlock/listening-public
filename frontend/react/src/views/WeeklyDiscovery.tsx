@@ -22,6 +22,8 @@ type WeeklyTrack = {
 
 type WeeklyPlaylist = {
   week: string;
+  mix?: string;
+  discoveries?: { id: string; title: string; description: string }[];
   state: "waiting" | "building" | "ready" | "unavailable";
   tracks: WeeklyTrack[];
   can_request: boolean;
@@ -44,7 +46,11 @@ function requestRow(track: WeeklyTrack): RequestRow | null {
 
 export function WeeklyDiscovery() {
   const store = useStore();
-  const [playlist, setPlaylist] = useState<WeeklyPlaylist>();
+  const [mix, setMix] = useState("favorites");
+  const [response, setPlaylist] = useState<WeeklyPlaylist>();
+  const playlist = (response?.mix ?? "favorites") === mix ? response : undefined;
+  const choices = response?.discoveries ?? [];
+  const choice = choices.find(item => item.id === mix);
   const [revision, setRevision] = useState(0);
   const [expanded, setExpanded] = useState(false);
   const [sending, setSending] = useState(false);
@@ -59,7 +65,7 @@ export function WeeklyDiscovery() {
     let timer: number | undefined;
     async function refresh() {
       try {
-        const next = await api<WeeklyPlaylist>(route, { signal: abort.signal, cache: "no-store" });
+        const next = await api<WeeklyPlaylist>(`${route}?mix=${encodeURIComponent(mix)}`, { signal: abort.signal, cache: "no-store" });
         if (abort.signal.aborted) return;
         setPlaylist(next);
         setError("");
@@ -79,7 +85,7 @@ export function WeeklyDiscovery() {
       abort.abort();
       window.clearTimeout(timer);
     };
-  }, [revision, requestStatus, removing]);
+  }, [revision, requestStatus, removing, mix]);
 
   const tracks = playlist?.tracks ?? [];
   const requestIds = tracks.flatMap(track => {
@@ -108,7 +114,7 @@ export function WeeklyDiscovery() {
     setSending(true);
     setNotice("");
     try {
-      const result = await postJson<{ queued: number; existing: number }>(route, { ids });
+      const result = await postJson<{ queued: number; existing: number }>(route, { ids, mix: playlist?.mix });
       setNotice(result.queued
         ? `${result.queued} ${result.queued === 1 ? "song" : "songs"} queued for download.`
         : "These songs already have a room request or copy.");
@@ -127,7 +133,7 @@ export function WeeklyDiscovery() {
     setNotice("");
     try {
       const result = await postJson<WeeklyPlaylist>(route, {
-        remove_id: track.id, week: playlist.week, remove_key: track.remove_key,
+        remove_id: track.id, mix: playlist.mix, week: playlist.week, remove_key: track.remove_key,
       });
       setPlaylist(result);
       setError("");
@@ -142,6 +148,15 @@ export function WeeklyDiscovery() {
   const state = playlist?.state;
   return (
     <section className="weekly-discovery" aria-label="Weekly Discovery playlist view">
+      {choices.length > 0 && <>
+        <div className="weekly-discovery-actions" role="group" aria-label="Choose a weekly discovery">
+          {choices.map(item => <RoomAction key={item.id} primary={item.id === mix} aria-pressed={item.id === mix}
+            disabled={sending || removing} onClick={() => {
+              setMix(item.id); setExpanded(false); setNotice(""); setError("");
+            }}>{item.title}</RoomAction>)}
+        </div>
+        {choice && <p>{choice.description}</p>}
+      </>}
       <header className="weekly-discovery-header">
         <div>
           {edition && state === "ready" && <p>Week of <time dateTime={playlist?.week}>
