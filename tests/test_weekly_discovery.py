@@ -75,6 +75,20 @@ class WeeklyTests(unittest.TestCase):
         far = next(row for row in result if row["depth"] == 3)
         self.assertEqual(far["trail"], ["Artist 1", "Artist 2", "Artist 3", "Artist 4"])
 
+    def test_full_frontier_keeps_both_connections_and_similar_artists(self):
+        meta, connections = Mock(), Mock()
+        roots = ["1", "2", "3", "4"]
+        connections.artist_match.side_effect = lambda name: {"id": identity(int(name)), "title": name}
+        connections.lookup.side_effect = lambda _, artist: {"edges": [{"node": {
+            "id": identity(10 + int(artist[-2:])), "title": "Collaborator", "kind": "artist"}}]}
+        meta.cached.side_effect = lambda _, __, fetch: fetch()
+        meta.listenbrainz_radio.side_effect = lambda artist: {"similar": [{
+            "similar_artist_mbid": identity(20 + int(artist[-2:])), "similar_artist_name": "Similar"}]}
+        service = weekly.WeeklyDiscovery(meta, connections)
+        with patch.object(service, "_recordings", side_effect=lambda key: [pick(int(key[-2:]), key)]):
+            tracks = service.generate(roots, LibraryRecordings([]), "2026-11-30")
+        self.assertEqual({t["trail"][-1] for t in tracks if t["depth"] == 1}, {"Collaborator", "Similar"})
+
     def test_week_is_cached_across_instances_and_rolls_over(self):
         with TemporaryDirectory() as tmp:
             today = [date(2026, 11, 25)]
@@ -113,6 +127,60 @@ class WeeklyTests(unittest.TestCase):
             self.assertIsNone(reopened.saved(cache, "elsewhere", "2026-11-23"))
             today[0] = date(2026, 11, 30)
             self.assertIsNone(reopened.saved(cache, "room", reopened.week()))
+
+    def test_three_editions_keep_legacy_picks_and_choose_distinct_new_roots(self):
+        with TemporaryDirectory() as tmp:
+            store = RequestsStore(Path(tmp) / "room.db")
+            service = weekly.WeeklyDiscovery(Mock(), Mock())
+            week = service.week()
+            old = pick(1, "An older pick", "Frequent")
+            store.cache_put(service._key("room", week), json.dumps([old]), time.time())
+            names = ["Frequent", "Recent", "Unheard"]
+            catalog, events = Mock(), Mock()
+            catalog.records = [{"key": name, "artist": name, "title": "Owned"} for name in names]
+            catalog.recording_keys.side_effect = lambda row: [row["key"]]
+            events.history.return_value = {"Frequent": (10, 30), "Recent": (100, 1)}
+            events.recent_started.return_value = []
+            second = pick(2, "Second", "Recent")
+            third = pick(3, "Third", "Unheard")
+            def generate(seeds, known, salt):
+                self.assertTrue(known.contains_song(old))
+                if salt.endswith(":recent"):
+                    self.assertEqual(seeds[0], "Recent")
+                    return [second]
+                self.assertEqual(seeds[0], "Unheard")
+                self.assertTrue(known.contains_song(second))
+                return [third]
+            with patch.object(service, "generate", side_effect=generate) as build:
+                first = service.status(store, store, "room", catalog, events, warm=True)
+                self.assertEqual(first["tracks"], [old])
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline and service.saved(store, "room", week, "wildcard") is None:
+                    time.sleep(0.01)
+                self.assertEqual(build.call_count, 2)
+                for key, expected in zip(weekly.MIXES, (old, second, third)):
+                    result = service.status(store, store, "room", catalog, events, key)
+                    self.assertEqual(result["tracks"], [expected])
+                    self.assertEqual(result["mix"], key)
+                    self.assertEqual(len(result["discoveries"]), 3)
+
+    def test_empty_frontier_tries_reserve_artists_before_caching(self):
+        with TemporaryDirectory() as tmp:
+            store = RequestsStore(Path(tmp) / "room.db")
+            service = weekly.WeeklyDiscovery(Mock(), Mock())
+            catalog, events = Mock(), Mock()
+            catalog.records = [{"key": str(n), "artist": str(n), "title": "Owned"} for n in range(5)]
+            catalog.recording_keys.side_effect = lambda row: [row["key"]]
+            events.history.return_value = {str(n): (10 - n, 1) for n in range(5)}
+            events.recent_started.return_value = []
+            song = pick(901, "Reserve pick")
+            with patch.object(service, "generate", side_effect=[[], [song]]) as build:
+                service.status(store, store, "room", catalog, events, "recent")
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline and service.saved(store, "room", service.week(), "recent") is None:
+                    time.sleep(0.01)
+                self.assertEqual(service.saved(store, "room", service.week(), "recent"), [song])
+                self.assertEqual([call.args[0] for call in build.call_args_list], [["0", "1", "2", "3"], ["4"]])
 
     def test_weekly_queue_is_lossy_idempotent_and_does_not_replace_manual_request(self):
         with TemporaryDirectory() as tmp:
@@ -234,6 +302,31 @@ class WeeklyTests(unittest.TestCase):
 
 
 class WeeklyHttpTests(ServerFixture, unittest.TestCase):
+    def test_selected_edition_scopes_reads_downloads_and_removals(self):
+        store = server.requests_store()
+        room, week = str(server.ROOT), server.weekly.week()
+        picks = [pick(9110 + i, name) for i, name in enumerate(weekly.MIXES)]
+        for mix, song in zip(weekly.MIXES, picks):
+            store.cache_put(server.weekly._key(room, week, mix), json.dumps([song]), time.time())
+        headers = {"Cookie": self.lan_device_cookie("weekly-choices"), "Origin": self.lan_origin()}
+        def get(suffix=""):
+            code, _, data = self.request(self.lan_port, "GET", weekly.PATH + suffix, headers=headers)
+            return code, json.loads(data)
+        def post(body):
+            code, _, data = self.request(self.lan_port, "POST", weekly.PATH, headers=headers, body=body)
+            return code, json.loads(data)
+        self.assertEqual(get("?mix=unknown")[0], 400)
+        self.assertEqual(get("?mix=recent&mix=wildcard")[0], 400)
+        self.assertEqual(get()[1]["tracks"][0]["id"], picks[0]["id"])
+        song = get("?mix=recent")[1]["tracks"][0]
+        with patch.object(server, "download_ready", return_value=True), patch.object(server, "start_worker"):
+            self.assertEqual(post({"mix": "wildcard", "ids": [song["id"]]})[0], 409)
+            self.assertEqual(post({"mix": "recent", "ids": [song["id"]]})[1]["queued"], 1)
+        song = get("?mix=recent")[1]["tracks"][0]
+        code, reply = post({"mix": "recent", "remove_id": song["id"], "remove_key": song["remove_key"], "week": week})
+        self.assertEqual((code, reply["mix"], reply["tracks"]), (200, "recent", []))
+        self.assertEqual(get("?mix=wildcard")[1]["tracks"][0]["id"], picks[2]["id"])
+
     def test_missing_weekly_audio_can_be_requeued_on_the_same_request(self):
         song = pick(118, "Missing weekly audio")
         store = server.requests_store()

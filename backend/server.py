@@ -2455,7 +2455,7 @@ class Handler(BaseHTTPRequestHandler):
                       "channels": SOMAFM_CHANNELS, "stations": live_stations_from(SETTINGS)}
         return self.json_response(result)
 
-    def _remove_weekly_song(self, body):
+    def _remove_weekly_song(self, body, mix):
         identity = body.get("remove_id")
         if (set(body) != {"remove_id", "week", "remove_key"} or not valid_id(identity)
                 or not isinstance(body["week"], str) or not isinstance(body["remove_key"], str)):
@@ -2465,10 +2465,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.error_json("The room is restarting. Try again shortly.", HTTPStatus.SERVICE_UNAVAILABLE)
             room, week = str(ROOT), weekly.week()
             cache = RequestsStore(host_database(DB, STATE))
-            tracks = weekly.saved(cache, room, week) if body["week"] == week else None
+            tracks = weekly.saved(cache, room, week, mix) if body["week"] == week else None
             if not tracks or identity not in {track["id"] for track in tracks}:
                 return self.error_json("Reload the current weekly playlist before removing songs.", HTTPStatus.CONFLICT)
-            removed = weekly.removed(cache, room, week)
+            removed = weekly.removed(cache, room, week, mix)
             if identity not in removed:
                 media = MEDIA.store()
                 groups = weekly_discovery.track_groups(
@@ -2478,18 +2478,18 @@ class Handler(BaseHTTPRequestHandler):
                 track, ids = next(group for group in groups if identity in group[1])
                 if body["remove_key"] != weekly_discovery.removal_key(track, ids):
                     return self.error_json("This song changed. Review the playlist and try again.", HTTPStatus.CONFLICT)
-                weekly.save_removals(cache, room, week, removed | ids)
-        return self._weekly_playlist()
+                weekly.save_removals(cache, room, week, removed | ids, mix)
+        return self._weekly_playlist(mix)
 
-    def _weekly_playlist(self):
+    def _weekly_playlist(self, mix, *, warm=False):
         with ROOT_LOCK:
             store = requests_store()
             cache = RequestsStore(host_database(DB, STATE))
             current = catalog
             library, media = LIBRARY, MEDIA.store()
             room = str(ROOT)
-            snapshot = weekly.status(cache, store, room, current, play_events)
-            removed = weekly.removed(cache, room, snapshot["week"]) if snapshot["tracks"] else set()
+            snapshot = weekly.status(cache, store, room, current, play_events, mix, warm=warm)
+            removed = weekly.removed(cache, room, snapshot["week"], mix) if snapshot["tracks"] else set()
         tracks = [track for track in snapshot["tracks"] if track["id"] not in removed]
         result = weekly_discovery.with_requests(
             tracks, store, metadata.discovery_index(current),
@@ -2498,13 +2498,17 @@ class Handler(BaseHTTPRequestHandler):
                                    "download_progress": weekly_discovery.download_progress(result),
                                    "can_request": bool(tracks) and download_ready()})
 
-    def _weekly_discovery(self, body=None):
+    def _weekly_discovery(self, body=None, mix=weekly_discovery.DEFAULT_MIX, *, warm=False):
         try:
             if body is not None:
                 if not isinstance(body, dict):
                     raise ValueError("Choose weekly discovery tracks.")
+                body = dict(body)
+                mix = body.pop("mix", weekly_discovery.DEFAULT_MIX)
+                if not isinstance(mix, str) or mix not in weekly_discovery.MIXES:
+                    raise ValueError("Choose a weekly discovery.")
                 if "remove_id" in body:
-                    return self._remove_weekly_song(body)
+                    return self._remove_weekly_song(body, mix)
                 ids = body.get("ids")
                 if (not isinstance(ids, list) or not 1 <= len(ids) <= weekly_discovery.MAX_TRACKS
                         or not all(valid_id(identity) for identity in ids)):
@@ -2520,8 +2524,8 @@ class Handler(BaseHTTPRequestHandler):
                     store = requests_store()
                     cache = RequestsStore(host_database(DB, STATE))
                     room, week = str(ROOT), weekly.week()
-                    tracks = weekly.saved(cache, room, week)
-                    removed = weekly.removed(cache, room, week)
+                    tracks = weekly.saved(cache, room, week, mix)
+                    removed = weekly.removed(cache, room, week, mix)
                     if not tracks or ids - ({track["id"] for track in tracks} - removed):
                         return self.error_json("Reload the current weekly playlist before requesting tracks.",
                                                HTTPStatus.CONFLICT)
@@ -2535,7 +2539,7 @@ class Handler(BaseHTTPRequestHandler):
                     start_worker("requests", force=True)
                 return self.json_response({"queued": queued, "existing": len(ids) - queued})
 
-            return self._weekly_playlist()
+            return self._weekly_playlist(mix, warm=warm)
         except ValueError as error:
             return self.error_json(str(error))
         except (OSError, sqlite3.Error):
@@ -3018,7 +3022,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/discover/activity":
             return self.json_response(discovery_board.listening_activity(catalog, favorites, play_events))
         if path == weekly_discovery.PATH:
-            return self._weekly_discovery()
+            mixes = parse_qs(parsed.query, keep_blank_values=True).get("mix", [weekly_discovery.DEFAULT_MIX])
+            if len(mixes) != 1 or mixes[0] not in weekly_discovery.MIXES:
+                return self.error_json("Choose a weekly discovery.")
+            return self._weekly_discovery(mix=mixes[0], warm=bool(parsed.query))
         if path == release_radar.PATH:
             with ROOT_LOCK:
                 owner_cache = RequestsStore(host_database(DB, STATE))

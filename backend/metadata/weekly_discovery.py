@@ -16,6 +16,12 @@ from system.normalize import song_key
 
 
 PATH = "/api/discover/weekly"
+DEFAULT_MIX = "favorites"
+MIXES = {
+    DEFAULT_MIX: ("On repeat", "Discover songs through artists you play often."),
+    "recent": ("Recent listens", "Follow connections from artists you’ve played lately."),
+    "wildcard": ("Library wildcard", "Explore a different corner of your music library each week."),
+}
 MAX_DEPTH = 3
 ARTISTS_PER_LEVEL = 4
 MAX_TRACKS = 24
@@ -121,12 +127,7 @@ def removal_key(track, ids):
     return hashlib.sha256(json.dumps([sorted(ids), recording]).encode()).hexdigest()
 
 
-def known_songs(catalog, downloaded):
-    return LibraryRecordings((*catalog.records, *downloaded))
-
-
-def listened_artists(catalog, events, downloaded, *, week):
-    """Rank room artists by actual listens, rotating the lower-ranked roots."""
+def listening_ranks(catalog, events, downloaded):
     history = events.history()
     signals = defaultdict(list)
     seen = set()
@@ -152,12 +153,20 @@ def listened_artists(catalog, events, downloaded, *, week):
         completed = sum(count for _, count in plays)
         if key not in ranked or (stamp, completed) > ranked[key][:2]:
             ranked[key] = (stamp, completed, artist)
-    ordered = sorted(ranked.values(), key=lambda row: (-row[1], -row[0], credit_key(row[2])))
+    return ranked.values()
+
+
+def favorite_roots(ranked, week, limit=ARTISTS_PER_LEVEL):
+    ordered = sorted(ranked, key=lambda row: (-row[1], -row[0], credit_key(row[2])))
     favorites, rotation = ordered[:2], ordered[2:]
     if rotation:
         offset = (date.fromisoformat(week).toordinal() // 7) % len(rotation)
         rotation = rotation[offset:] + rotation[:offset]
-    return [row[2] for row in (*favorites, *rotation)][:ARTISTS_PER_LEVEL]
+    return [row[2] for row in (*favorites, *rotation)][:limit]
+
+
+def listened_artists(catalog, events, downloaded, *, week):
+    return favorite_roots(listening_ranks(catalog, events, downloaded), week)
 
 
 class WeeklyDiscovery:
@@ -167,64 +176,93 @@ class WeeklyDiscovery:
         self._today = today
         self._now = now
         self._lock = threading.Lock()
-        self._building = False
-        self._retry = None
+        self._building = set()
+        self._retry = {}
 
     def week(self):
         today = self._today()
         return (today - timedelta(days=today.weekday())).isoformat()
 
     @staticmethod
-    def _key(room, week):
+    def _key(room, week, mix=DEFAULT_MIX):
         scope = hashlib.sha256(room.encode()).hexdigest()
-        return f"weekly-discovery:v1:{scope}:{week}"
+        base = f"weekly-discovery:v1:{scope}:{week}"
+        return base if mix == DEFAULT_MIX else f"{base}:{mix}"
 
-    def saved(self, cache, room, week):
-        row = cache.cache_get(self._key(room, week))
+    def saved(self, cache, room, week, mix=DEFAULT_MIX):
+        row = cache.cache_get(self._key(room, week, mix))
         return json.loads(row["body"]) if row else None
 
-    def removed(self, cache, room, week):
-        row = cache.cache_get(self._key(room, week) + ":removed")
+    def removed(self, cache, room, week, mix=DEFAULT_MIX):
+        row = cache.cache_get(self._key(room, week, mix) + ":removed")
         return set(json.loads(row["body"])) if row else set()
 
-    def save_removals(self, cache, room, week, ids):
-        cache.cache_put(self._key(room, week) + ":removed", json.dumps(sorted(ids)), self._now())
+    def save_removals(self, cache, room, week, ids, mix=DEFAULT_MIX):
+        cache.cache_put(self._key(room, week, mix) + ":removed", json.dumps(sorted(ids)), self._now())
 
-    def status(self, cache, requests, room, catalog, events):
+    def status(self, cache, requests, room, catalog, events, mix=DEFAULT_MIX, *, warm=False):
         week = self.week()
-        key = self._key(room, week)
+        scope = (room, week)
         with self._lock:
-            tracks = self.saved(cache, room, week)
-            if tracks is not None:
-                return {"week": week, "state": "ready", "tracks": tracks}
-            state = "building"
-            if self._retry and self._retry[0] == key and self._now() < self._retry[1]:
-                state = self._retry[2]
-            elif not self._building:
-                self._building = True
-                threading.Thread(target=self._build, args=(cache, requests, key, week, catalog, events),
+            editions = {name: self.saved(cache, room, week, name) for name in MIXES}
+            now = self._now()
+            self._retry = {key: stored for key, stored in self._retry.items() if stored[0] > now}
+            pending = [name for name, tracks in editions.items()
+                       if tracks is None and (warm or name == mix) and (*scope, name) not in self._retry]
+            if pending and scope not in self._building:
+                self._building.add(scope)
+                threading.Thread(target=self._build, args=(cache, requests, scope, catalog, events, editions, pending),
                                  name="weekly-discovery", daemon=True).start()
-        return {"week": week, "state": state, "tracks": []}
+            tracks = editions[mix]
+            state = "ready" if tracks is not None else self._retry.get((*scope, mix), (0, "building"))[1]
+        return {"week": week, "state": state, "tracks": tracks or [], "mix": mix,
+                "discoveries": [{"id": name, "title": title, "description": description}
+                                for name, (title, description) in MIXES.items()]}
 
-    def _build(self, cache, requests, key, week, catalog, events):
-        state = None
+    def _build(self, cache, requests, scope, catalog, events, editions, pending):
+        room, week = scope
+        used = [track for tracks in editions.values() for track in tracks or ()]
         try:
             downloaded = requests.downloaded_audio(custom_only=True)
-            seeds = listened_artists(catalog, events, downloaded, week=week)
-            if seeds:
-                tracks = self.generate(seeds, known_songs(catalog, downloaded), week)
-                cache.cache_put(key, json.dumps(tracks, ensure_ascii=False), self._now())
-            else:
+            records = [*catalog.records, *downloaded]
+            ranked = listening_ranks(catalog, events, downloaded)
+            recent = [row[2] for row in sorted(ranked, key=lambda row: (-row[0], credit_key(row[2])))]
+            favorites = favorite_roots(ranked, week, 2 * ARTISTS_PER_LEVEL)
+            artists = {credit_key(name): name for row in records
+                       if row.get("active", True) and (name := clean(row.get("artist")))}
+            heard = {credit_key(name) for name in recent}
+            wildcard = sorted(artists, key=lambda key: (key in heard, hashlib.sha256((week + key).encode()).digest()))
+            pools = {DEFAULT_MIX: favorites, "recent": recent, "wildcard": [artists[key] for key in wildcard]}
+            for mix in pending:
+                # Prefer a new starting artist, retaining sparse rooms' available roots.
+                visited = {credit_key(name) for track in used for name in track.get("trail", ())}
+                seeds = sorted(pools[mix], key=lambda name: credit_key(name) in visited)[:2 * ARTISTS_PER_LEVEL]
                 state = "waiting"
+                if seeds:
+                    try:
+                        salt = week if mix == DEFAULT_MIX else f"{week}:{mix}"
+                        known = LibraryRecordings([*records, *used])
+                        tracks = self.generate(seeds[:ARTISTS_PER_LEVEL], known, salt)
+                        if not tracks and seeds[ARTISTS_PER_LEVEL:]:
+                            tracks = self.generate(seeds[ARTISTS_PER_LEVEL:], known, salt)
+                        cache.cache_put(self._key(room, week, mix), json.dumps(tracks, ensure_ascii=False), self._now())
+                        used.extend(tracks)
+                        continue
+                    except LOOKUP_ERRORS:
+                        state = "unavailable"
+                self._defer(scope, mix, state)
         except LOOKUP_ERRORS:
-            state = "unavailable"
+            for mix in pending:
+                self._defer(scope, mix, "unavailable")
         finally:
             with self._lock:
-                if state:
-                    self._retry = (key, self._now() + (10 if state == "waiting" else 60), state)
-                self._building = False
+                self._building.discard(scope)
 
-    def _related(self, identity):
+    def _defer(self, scope, mix, state):
+        with self._lock:
+            self._retry[(*scope, mix)] = (self._now() + (10 if state == "waiting" else 60), state)
+
+    def _related(self, identity, *, similar_first):
         graph, radio, failed = {}, {}, False
         try:
             graph = self.connections.lookup("artist", identity)
@@ -238,8 +276,10 @@ class WeeklyDiscovery:
         links = [(edge["node"]["id"], edge["node"]["title"])
                  for edge in graph.get("edges", ()) if edge["node"]["kind"] == "artist"]
         if isinstance(radio, dict):
-            links.extend((row.get("similar_artist_mbid"), clean(row.get("similar_artist_name")))
-                         for group in radio.values() for row in items(group))
+            similar = [(row.get("similar_artist_mbid"), clean(row.get("similar_artist_name")))
+                       for group in radio.values() for row in items(group)]
+            sources = (similar, links) if similar_first else (links, similar)
+            links = [link for pair in zip_longest(*sources) for link in pair if link]
         return list(dict.fromkeys((other, name) for other, name in links
                                   if valid_id(other) and other != identity and name)), failed
 
@@ -269,7 +309,7 @@ class WeeklyDiscovery:
         seen_tracks, seen_titles = set(), set()
         for depth in range(MAX_DEPTH + 1):
             expansions = []
-            for identity, trail in frontier:
+            for index, (identity, trail) in enumerate(frontier):
                 try:
                     tracks = self._recordings(identity)
                 except LOOKUP_ERRORS:
@@ -289,7 +329,7 @@ class WeeklyDiscovery:
                     if count == SONGS_PER_ARTIST:
                         break
                 if depth < MAX_DEPTH:
-                    links, error = self._related(identity)
+                    links, error = self._related(identity, similar_first=(depth + index) % 2 == 1)
                     failed = failed or error
                     expansions.append([(other, [*trail, name]) for other, name in links if other not in seen_ids])
             following = []
@@ -309,6 +349,12 @@ class WeeklyDiscovery:
         if not songs and failed:
             raise OSError("The music catalog is temporarily unavailable")
         # Interleave depths so the weekly cap cannot silently discard distant picks.
-        by_depth = [[song for song in songs if song["depth"] == depth] for depth in range(MAX_DEPTH + 1)]
+        by_depth = []
+        for depth in range(MAX_DEPTH + 1):
+            artists = defaultdict(list)
+            for song in songs:
+                if song["depth"] == depth:
+                    artists[song["artist_id"]].append(song)
+            by_depth.append([track for batch in zip_longest(*artists.values()) for track in batch if track])
         return [group[index] for index in range(max(map(len, by_depth)))
                 for group in by_depth if index < len(group)][:MAX_TRACKS]

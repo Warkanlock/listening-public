@@ -2781,21 +2781,29 @@ def verify_discovery_trail(page, screenshot):
     hold_weekly_refresh = False
     held_weekly_reads = []
 
+    weekly_choices = [{"id": key, "title": title, "description": title + " discovery"}
+                      for key, title in (("favorites", "On repeat"), ("recent", "Recent listens"), ("wildcard", "Library wildcard"))]
+
     def weekly_playlist(route):
+        mix = parse_qs(urlsplit(route.request.url).query).get("mix", ["favorites"])[0]
+        if mix != "favorites":
+            title = "Recent fixture song" if mix == "recent" else "Wildcard fixture song"
+            return route.fulfill(json={"week": "2026-11-23", "state": "ready", "mix": mix, "discoveries": weekly_choices,
+                                      "can_request": False, "tracks": [{"id": studio, "title": title, "artist": "Fixture", "depth": 0}]})
         if route.request.method == "POST":
-            assert route.request.post_data_json == {"remove_id": live, "week": "2026-11-23", "remove_key": "second"}
+            assert route.request.post_data_json == {"mix": "favorites", "remove_id": live, "week": "2026-11-23", "remove_key": "second"}
             weekly_tracks.pop()
         elif hold_weekly_refresh:
             held_weekly_reads.append(route)
             return
         total = len(weekly_tracks)
-        route.fulfill(json={"week": "2026-11-23", "state": "ready", "can_request": True,
+        route.fulfill(json={"week": "2026-11-23", "state": "ready", "mix": mix, "discoveries": weekly_choices, "can_request": True,
                             "download_progress": {"total": total, "downloaded": 1, "pending": 0,
                                                   "needs_attention": total - 1, "attention_ids": [902] if total == 2 else [],
                                                   "percent": 100 // total},
                             "tracks": weekly_tracks})
 
-    page.route("**/api/discover/weekly", weekly_playlist)
+    page.route("**/api/discover/weekly*", weekly_playlist)
     page.route("**/api/requests?id=902", lambda route: route.fulfill(json={"requests": [
         {**weekly_tracks[1]["request"], "title": "Recording to review", "artist": "Fixture Ensemble"}]}))
     page.route("**/api/requests/copies", lambda route: route.fulfill(json={"matches": [
@@ -2846,6 +2854,12 @@ def verify_discovery_trail(page, screenshot):
         assert page.get_by_role("progressbar", name="Playlist downloads").get_attribute("value") == "50"
         assert page.get_by_text("1 of 2 downloaded · 50%", exact=True).is_visible()
         assert page.get_by_role("button", name="Review copies for Recording to review").is_visible()
+        for choice, title in (("Recent listens", "Recent fixture song"), ("Library wildcard", "Wildcard fixture song")):
+            page.get_by_role("button", name=choice, exact=True).click()
+            page.get_by_text(title, exact=True).wait_for()
+            assert not page.get_by_text("Weekly edition track", exact=True).count()
+        page.get_by_role("button", name="On repeat", exact=True).click()
+        page.get_by_text("Weekly edition track", exact=True).wait_for()
         screenshot("12-weekly-discovery.png")
         assert not page.get_by_role("button", name="Other recordings: Recording to review").count()
         attention = page.get_by_role("button", name="1 needs attention", exact=True)
@@ -2950,7 +2964,7 @@ def verify_discovery_trail(page, screenshot):
         page.emulate_media(reduced_motion="no-preference")
         page.unroute("**/api/discover")
         page.unroute("**/api/discover/releases")
-        page.unroute("**/api/discover/weekly")
+        page.unroute("**/api/discover/weekly*")
         page.unroute("**/api/requests?id=902")
         page.unroute("**/api/requests/copies")
         page.unroute("**/api/requests", radar_copy)

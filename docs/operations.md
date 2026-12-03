@@ -291,7 +291,7 @@ automatically searches new catalog entries.
 
 Open **Deep Dive → Weekly Discovery** from the web player, Mac app or iPad app. On Android, open **Listen → Weekly Discovery**.
 
-The room prepares a new edition each Monday when someone opens Weekly Discovery. It starts with artists played in the room, explores up to three artist connections, and leaves out songs already in the room’s library. Related picks show the artist trail that led to them.
+Each week, open Weekly Discovery and choose **On repeat** for artists you play often, **Recent listens** for artists you’ve played lately, or **Library wildcard** for a rotating selection that favors artists you haven’t played. On Android, tap the current discovery’s name to switch. The room follows up to three artist connections and leaves out songs already in your library or another discovery that week. Each pick shows the artists that led to it.
 
 Choose **Download playlist** to queue missing copies through the room’s selected download extension. Weekly Discovery tries MP3 first and can accept AAC. The room keeps its existing download preference for other music. Once audio is verified, choose **Play downloaded songs** to start available tracks in playlist order.
 
