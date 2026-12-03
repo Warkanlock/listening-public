@@ -45,7 +45,9 @@ The room can play, import and organize your local collection without an engine. 
 
 ## Update and recover
 
-Before changing images, stop the service and back up `config/` and `library/` together. `config/` contains owner credentials and device and host state. For a portable copy of the catalog and audio without host settings, use [collection snapshot and restore](../README.md#preserve-or-move-a-collection). Keep the backups outside the Compose directories and test that a restored room can play a track before depending on them.
+For an in-place upgrade, keep the previous image for rollback. Once the room is idle, recreate only the Listening service with its existing Compose files and mounts. If the upgrade changes private settings in `config/`, save the affected configuration files separately before editing them. Verify the running version and play a track from the existing library.
+
+**Back up the music library only when the room owner explicitly requests it.** Leave the music on its existing storage during a routine upgrade. In a portable room, `library/collection.sqlite3` contains the original audio, so copying that database also copies the songs. If the owner requests a full collection snapshot, use the preview and snapshot steps in [Preserve or move a collection](operations.md#preserve-or-move-a-collection). Stop after the snapshot when upgrading in place.
 
 For a local report on the room, its disk space and the advertised connection address, run `docker compose exec listening-room /app/listening doctor`. Add `--check-database` to scan the SQLite collection.
 
