@@ -123,6 +123,7 @@ class CardActivity : Activity() {
                 startActivity(Intent(this@CardActivity, CardSaveActivity::class.java))
             }, LinearLayout.LayoutParams(0, -2, 1f))
         })
+        body.addView(ui.button("Playlist listen sync") { showListenSync() })
         status = ui.label("", 14f, ui.secondary).apply {
             visibility = View.GONE
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -179,6 +180,67 @@ class CardActivity : Activity() {
         controls()
         connectController()
         showFolder()
+    }
+
+    private fun historyTask(action: () -> Unit) {
+        io.execute {
+            try { action() } catch (error: Exception) {
+                runOnUiThread {
+                    if (!isDestroyed && !isFinishing) showStatus(error.message ?: "Could not access playlist listen history.")
+                }
+            }
+        }
+    }
+
+    private fun showListenSync() {
+        val room = Room.load(this, homeWifi = true)
+        if (room == null) { showStatus("Pair with your Listening room to sync saved playlist listens."); return }
+        val history = CardHistory.forRoom(this, room)
+        val current = controller?.currentMediaItem?.requestMetadata?.extras
+        val marker = current?.takeIf { it.getString(CardListenRecorder.DEVICE) == room.replicaId }
+            ?.getString(CardBookmark.PLAYLIST)
+        val title = current?.getString(CardListenRecorder.LIST_NAME) ?: "this playlist"
+        historyTask {
+            val count = history.pendingCount()
+            val link = marker != null && !history.knowsPlaylist(marker)
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                val dialog = android.app.AlertDialog.Builder(this).setTitle("Playlist listen sync")
+                val description = "Finished and skipped songs from saved MP3 playlists sync on home Wi-Fi. " +
+                    "Allow offline sync for this phone in your room’s Settings → Devices."
+                fun toggle(value: Boolean) {
+                    historyTask {
+                        history.enable(value)
+                        CardHistorySync.schedule(history)
+                        if (value) CardHistorySync.enqueue(history)
+                        runOnUiThread { if (!isDestroyed) showStatus(if (value) "Playlist listen sync is on." else "Playlist listen sync is off.") }
+                    }
+                }
+                if (history.enabled) {
+                    dialog.setMessage(listOf(description, "$count listens waiting.", history.status)
+                        .filterNotNull().joinToString("\n\n"))
+                    dialog.setPositiveButton("Sync now") { _, _ -> CardHistorySync.enqueue(history, explicit = true) }
+                        .setNeutralButton("Turn off") { _, _ -> toggle(false) }
+                    val actions = ui.column()
+                    if (link && marker != null) actions.addView(ui.button("Link current playlist") {
+                        android.app.AlertDialog.Builder(this).setTitle("Link $title?")
+                            .setMessage("Match this saved playlist to songs in ${room.origin} and sync its listens there.")
+                            .setNegativeButton("Cancel", null).setPositiveButton("Link playlist") { _, _ ->
+                                historyTask {
+                                    history.rememberPlaylist(marker)
+                                    CardHistorySync.enqueue(history, explicit = true)
+                                }
+                            }.show()
+                    })
+                    actions.addView(ui.button("Restore room access") {
+                        startActivity(Intent(this, RoomActivity::class.java).putExtra("home_wifi", true)
+                            .putExtra("recover_card_listens", true))
+                    })
+                    dialog.setView(actions)
+                } else dialog.setMessage(description).setPositiveButton("Turn on") { _, _ -> toggle(true) }
+                dialog.setNegativeButton("Close", null).show()
+            }
+        }
     }
 
     private fun showStatus(message: String) {
@@ -367,6 +429,7 @@ class CardActivity : Activity() {
 
     private fun playlistItems(root: Uri, entry: CardEntry, entries: List<CardEntry>): List<MediaItem> {
         val marker = ownedPlaylist.matchEntire(entry.name)?.groupValues?.get(1) ?: return emptyList()
+        val device = Room.load(this, homeWifi = true)?.replicaId
         val byName = entries.filter { !it.folder && !it.playlist }.associateBy { it.name }
         val uri = DocumentsContract.buildDocumentUriUsingTree(root, entry.id)
         return contentResolver.openInputStream(uri)?.bufferedReader()?.use { input ->
@@ -376,7 +439,12 @@ class CardActivity : Activity() {
                     val audio = DocumentsContract.buildDocumentUriUsingTree(root, track.id)
                     MediaItem.Builder().setMediaId(audio.toString()).setUri(audio)
                         .setRequestMetadata(MediaItem.RequestMetadata.Builder()
-                            .setExtras(Bundle().apply { putString(CardBookmark.PLAYLIST, marker) }).build()).build()
+                            .setExtras(Bundle().apply {
+                                putString(CardBookmark.PLAYLIST, marker)
+                                putString(CardListenRecorder.DEVICE, device)
+                                putString(CardListenRecorder.LIST_NAME, entry.title)
+                                putString(CardListenRecorder.TOKEN, CardRecording.from(marker, track.name)?.token)
+                            }).build()).build()
                 }
             }.toList()
         }.orEmpty()
@@ -425,7 +493,16 @@ class CardActivity : Activity() {
                 val index = saved.occurrence.takeIf { queue.getOrNull(it)?.mediaId == id }
                     ?: queue.indexOfFirst { it.mediaId == id }
                 startPlayback {
-                    if (index >= 0) it.setMediaItems(queue, index, saved.position)
+                    if (index >= 0) {
+                        val resumed = queue.toMutableList()
+                        val item = resumed[index]
+                        val extras = Bundle(item.requestMetadata.extras ?: Bundle()).apply {
+                            putString(CardListenRecorder.RESUME, saved.listenId)
+                        }
+                        resumed[index] = item.buildUpon().setRequestMetadata(
+                            item.requestMetadata.buildUpon().setExtras(extras).build()).build()
+                        it.setMediaItems(resumed, index, saved.position)
+                    }
                     else it.setMediaItem(saved.item(), saved.position)
                 }
             }

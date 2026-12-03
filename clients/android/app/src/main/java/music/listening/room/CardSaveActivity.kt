@@ -197,6 +197,7 @@ class CardSaveActivity : Activity() {
                     val done = previous + completed
                     runOnUiThread { if (!isDestroyed && !isFinishing) status.text = "Saved $done of $total" }
                 }
+                CardHistory.forRoom(this, room).rememberPlaylist(CardSaves.playlistMarker(room.cardOrigin, mix.key))
                 previous += tracks.size
             }
         }) {
@@ -255,10 +256,12 @@ class CardSaveActivity : Activity() {
     private fun save(card: Uri, choice: SavedPlaylist, tracks: List<SaveTrack>, profile: CardFormat) {
         status.text = "Saving 0 of ${tracks.size}…"
         work({ task ->
+            val room = paired(task)
             CardSaves(contentResolver, card, File(cacheDir, "card-transfers"), task)
-                .save(paired(task), choice, tracks, profile) { done ->
+                .save(room, choice, tracks, profile) { done ->
                     runOnUiThread { if (!isDestroyed && !isFinishing) status.text = "Saved $done of ${tracks.size}" }
                 }
+            CardHistory.forRoom(this, room).rememberPlaylist(CardSaves.playlistMarker(room.cardOrigin, choice.key))
         }) {
             status.text = "${choice.name} is ready in Device files → Saved playlists."
             action.text = "Check for playlist updates"

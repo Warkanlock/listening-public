@@ -64,7 +64,7 @@ internal class CardSaves(private val resolver: ContentResolver, private val tree
         }
         // A generation is published before replacing the previous manifest.
         // If transfer stops, the previous playlist still works offline.
-        val marker = key(room.cardOrigin + "/" + playlist.key).take(20)
+        val marker = playlistMarker(room.cardOrigin, playlist.key)
         val name = "${safe(playlist.name)} [$marker].m3u8"
         val previous = files.values.filter {
             it.name.contains("[$marker]") && it.name.endsWith(".m3u8") && isOwnedManifest(it.uri)
@@ -114,7 +114,7 @@ internal class CardSaves(private val resolver: ContentResolver, private val tree
         val expected = probe()
 
         // Include the embedded metadata in the identity, so a catalog correction reaches the card.
-        fun conversionKey(sha: String) = key(org.json.JSONArray(listOf(sha, track.title, track.artist, track.album)).toString())
+        fun conversionKey(sha: String) = conversionKey(sha, track.title, track.artist, track.album)
 
         fun reused(audio: AudioIdentity): String? {
             val mp3 = profile == CardFormat.Mp3
@@ -265,6 +265,11 @@ internal class CardSaves(private val resolver: ContentResolver, private val tree
             }
             return digest.digest().joinToString("") { "%02x".format(it) }
         }
+
+        fun playlistMarker(origin: String, playlistKey: String) = key("$origin/$playlistKey").take(20)
+
+        fun conversionKey(sha: String, title: String, artist: String, album: String) =
+            key(org.json.JSONArray(listOf(sha, title, artist, album)).toString())
 
         private fun key(text: String) = text.byteInputStream().use(::hash)
 

@@ -26,6 +26,8 @@ Open **Device files** and select a music folder on internal or removable storage
 
 **Save format → MP3** keeps existing MP3s byte-for-byte and converts other formats to 192 kbps MP3 on the phone. Tap a playlist, choose **Save to card**, and keep the save screen open until the app says it’s ready. Repeat for each playlist you want. Open **Device files → Saved playlists** to play them offline. Playlists can share the same saved track on the card.
 
+To send saved MP3 playlist listens to your room, allow offline sync for this phone in the server’s **Settings → Devices**. On the phone open **Device files → Playlist listen sync → Turn on**. This works for existing 1.0.10 playlist exports and does not download a second music library. Finished and skipped plays wait on the phone until home Wi-Fi can reach the room. Pausing keeps the current play open. Open **Playlist listen sync** to check pending plays or tap **Sync now**. For an older Camping mix or a playlist removed from the room, play it, then choose **Playlist listen sync → Link current playlist** to match it to your room. Files played directly from a folder stay local.
+
 Existing Listening installations update in place. The old Listening Offline app has its own app ID. If you used it, open the same music folder in **Device files** and pair the unified app with a fresh room invitation. You can keep the old app installed while you check access to your files.
 
 ### Stream from your room

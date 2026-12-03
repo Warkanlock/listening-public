@@ -168,18 +168,7 @@ internal object ReplicaSync {
 
     private fun uploadListens(room: Room, library: PhoneLibrary) {
         val pending = library.pendingListens()
-        if (pending.isEmpty()) return
-        val items = org.json.JSONArray()
-        for (listen in pending) items.put(JSONObject()
-            .put("id", listen.id).put("key", listen.key).put("started", listen.started)
-            .put("listened", listen.heard).put("completed", listen.completed).put("began", listen.began))
-        val reply = room.reportListens(items)
-        val settled = mutableListOf<String>()
-        for (field in listOf("accepted", "duplicates", "unknown")) {
-            val ids = reply.optJSONArray(field) ?: continue
-            for (i in 0 until ids.length()) settled.add(ids.getString(i))
-        }
-        library.clearListens(settled)
+        library.clearListens(room.sendListens(pending))
     }
 
     private fun upload(room: Room, library: PhoneLibrary, original: Original) {

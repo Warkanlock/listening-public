@@ -27,7 +27,7 @@ internal class RoomHttpError(val code: Int, message: String) : IOException(messa
 private class Reply(val status: Int, val cookie: String?, val text: String)
 
 internal class Room(val origin: String, val id: String, private val token: String, val network: RoomNetwork,
-                    val replicaId: String = id, val cardOrigin: String = origin) {
+                    val replicaId: String = id, val cardOrigin: String = origin, private val observeReachability: Boolean = true) {
     val cookieHeader: String get() = "lr_token=$token"
 
     companion object {
@@ -35,7 +35,7 @@ internal class Room(val origin: String, val id: String, private val token: Strin
         private const val CARD_WIFI = "paired_room_wifi"
         private const val RECOVERY = "offline_pairing"
 
-        fun load(context: Context, recovering: Boolean = false, homeWifi: Boolean = false,
+        fun load(context: Context, recovering: Boolean = false, homeWifi: Boolean = false, observeReachability: Boolean = true,
                  onCall: (Call) -> Unit = {}): Room? {
             val names = when {
                 recovering -> listOf(RECOVERY)
@@ -49,14 +49,17 @@ internal class Room(val origin: String, val id: String, private val token: Strin
                 val token = prefs.getString("credential", null) ?: continue
                 val proof = if (homeWifi) RoomProof(id, token) else null
                 return Room(origin, id, token, RoomNetwork(context, origin, homeWifi, onCall, proof),
-                    prefs.getString("replica", id) ?: id, prefs.getString("card_origin", origin) ?: origin)
+                    prefs.getString("replica", id) ?: id, prefs.getString("card_origin", origin) ?: origin, observeReachability)
             }
             return null
         }
 
-        fun forget(context: Context) {
-            for (name in listOf(PREFS, CARD_WIFI, RECOVERY))
-                context.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().apply()
+        fun forget(context: Context, replicaId: String) {
+            for (name in listOf(PREFS, CARD_WIFI, RECOVERY)) {
+                val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+                if ((prefs.getString("replica", null) ?: prefs.getString("device", null)) == replicaId)
+                    prefs.edit().clear().apply()
+            }
         }
 
         private fun address(link: String): Pair<String, String?> {
@@ -105,6 +108,12 @@ internal class Room(val origin: String, val id: String, private val token: Strin
             require(expectedOrigin == null || origin == expectedOrigin) {
                 "This invitation uses a different server URL. Go back to connect using that link."
             }
+            val previousRoutes = if (recover == null) emptyList() else
+                listOfNotNull(load(context, homeWifi = true), load(context)).filter { it.replicaId == recover.device }
+            if (recover != null && !recover.options.contains("collection"))
+                require(previousRoutes.any { it.origin == origin }) {
+                    "Use an invitation at the saved room address until this phone has verified its collection."
+                }
             if (homeWifi && token == null) {
                 val identities = listOfNotNull(load(context, homeWifi = true), load(context))
                     .distinctBy { it.id to it.token }
@@ -133,7 +142,7 @@ internal class Room(val origin: String, val id: String, private val token: Strin
                 throw PairingRequired()
             }
             val routed = if (useProof) RoomNetwork(context, origin, homeWifi, proof = RoomProof(id, registration.cookie)) else network
-            val room = Room(origin, id, registration.cookie, routed, recover?.device ?: id)
+            val room = Room(origin, id, registration.cookie, routed, recover?.device ?: id, previousRoutes.firstOrNull()?.cardOrigin ?: origin)
             room.save(context, when {
                 recover != null -> RECOVERY
                 homeWifi -> CARD_WIFI
@@ -147,11 +156,17 @@ internal class Room(val origin: String, val id: String, private val token: Strin
             if (reply.status != expected) throw IOException("The room returned HTTP ${reply.status}. Try again.")
         }
 
-        fun finishRecovery(context: Context, library: PhoneLibrary): Room {
-            val room = load(context, recovering = true) ?: throw IOException("Paste a fresh invitation first.")
+        fun finishRecovery(context: Context, library: PhoneLibrary, cardOnly: Boolean = false): Room {
+            val room = load(context, recovering = true, homeWifi = cardOnly) ?: throw IOException("Paste a fresh invitation first.")
             require(room.replicaId == library.device) { "That invitation belongs to another pairing." }
             library.bind(room.get("/api/replica/identity").getString("collection"))
-            room.save(context, PREFS)
+            val primary = load(context)
+            val wifi = load(context, homeWifi = true)
+            if (!cardOnly) room.save(context, PREFS)
+            else if (primary?.replicaId == library.device) room.save(context, PREFS, primary.origin)
+            if (cardOnly) room.save(context, CARD_WIFI)
+            else if (wifi?.replicaId == library.device && context.getSharedPreferences(CARD_WIFI, Context.MODE_PRIVATE).contains("origin"))
+                room.save(context, CARD_WIFI, wifi.origin)
             context.getSharedPreferences(RECOVERY, Context.MODE_PRIVATE).edit().clear().apply()
             return room
         }
@@ -161,7 +176,7 @@ internal class Room(val origin: String, val id: String, private val token: Strin
             .put("name", Build.MODEL.take(60).ifBlank { "Android" })
 
         private fun fetch(network: RoomNetwork, origin: String, path: String, token: String?,
-                          body: JSONObject?, output: String? = null, onCall: (Call) -> Unit = {}): Reply {
+                          body: JSONObject?, output: String? = null, onCall: (Call) -> Unit = {}, observeReachability: Boolean = true): Reply {
             require(path.startsWith("/") && !path.startsWith("//"))
             val request = Request.Builder().url(origin + path)
             if (token != null) request.header("Cookie", "lr_token=$token")
@@ -172,8 +187,8 @@ internal class Room(val origin: String, val id: String, private val token: Strin
             var activeCall: Call? = null
             return try {
                 network.newCall(request.build()).also { activeCall = it; onCall(it) }.execute().use { response ->
-                    if (response.code in setOf(502, 503, 504)) RoomReachability.noteFailure()
-                    else if (response.isSuccessful && path in setOf("/api/device", "/api/session", "/api/room"))
+                    if (observeReachability && response.code in setOf(502, 503, 504)) RoomReachability.noteFailure()
+                    else if (observeReachability && response.isSuccessful && path in setOf("/api/device", "/api/session", "/api/room"))
                         RoomReachability.noteSuccess()
                     val cookie = response.header("Set-Cookie")?.let { raw ->
                         HttpCookie.parse(raw).firstOrNull { it.name == "lr_token" }?.value
@@ -184,7 +199,7 @@ internal class Room(val origin: String, val id: String, private val token: Strin
                 throw error
             } catch (error: IOException) {
                 if (activeCall?.isCanceled() == true && error !is java.io.InterruptedIOException) throw error
-                RoomReachability.noteFailure()
+                if (observeReachability) RoomReachability.noteFailure()
                 throw RoomUnreachable(network.tailscale, error)
             }
         }
@@ -195,15 +210,15 @@ internal class Room(val origin: String, val id: String, private val token: Strin
         data class Paired(val room: Room) : Connection
     }
 
-    private fun save(context: Context, name: String) {
+    private fun save(context: Context, name: String, address: String = origin) {
         check(context.getSharedPreferences(name, Context.MODE_PRIVATE).edit()
-            .putString("origin", origin).putString("device", id).putString("replica", replicaId)
+            .putString("origin", address).putString("device", id).putString("replica", replicaId)
             .putString("card_origin", cardOrigin).putString("credential", token).commit())
     }
 
     private fun request(path: String, body: JSONObject? = null, output: String? = null,
                         onCall: (Call) -> Unit = {}): JSONObject {
-        val reply = fetch(network, origin, path, token, body, output, onCall)
+        val reply = fetch(network, origin, path, token, body, output, onCall, observeReachability)
         if (reply.status == 401) throw PairingRequired()
         if (reply.status !in 200..299) {
             val reason = runCatching { JSONObject(reply.text).getString("error") }.getOrNull()
@@ -317,7 +332,21 @@ internal class Room(val origin: String, val id: String, private val token: Strin
     }
 
     fun heartbeat() = request("/api/device", registration(id))
-    fun reportListens(listens: JSONArray) = request("/api/replica/listens", JSONObject().put("listens", listens))
+    fun sendListens(pending: List<PendingListen>): Set<String> {
+        if (pending.isEmpty()) return emptySet()
+        val items = JSONArray()
+        for (listen in pending) items.put(JSONObject()
+            .put("id", listen.id).put("key", listen.key).put("started", listen.started)
+            .put("listened", listen.heard).put("completed", listen.completed).put("began", listen.began))
+        val reply = request("/api/replica/listens", JSONObject().put("listens", items))
+        val acknowledged = mutableSetOf<String>()
+        for (field in listOf("accepted", "duplicates", "unknown")) {
+            val ids = reply.optJSONArray(field) ?: continue
+            for (i in 0 until ids.length()) acknowledged.add(ids.getString(i))
+        }
+        return acknowledged.intersect(pending.map { it.id }.toSet())
+    }
+
     fun radioPresence(source: String?): Boolean {
         val body = JSONObject().put("output", id).put("source", source ?: JSONObject.NULL)
         val reply = fetch(network, origin, "/api/radio/presence", token, body)
