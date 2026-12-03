@@ -1,0 +1,7 @@
+Listening uses the unmodified Jump3r 1.0.6 Java port of the LAME MP3 encoder.
+Copyright the LAME project and Jump3r contributors.
+Licensed under the GNU Lesser General Public License, version 2.1 or later.
+See LGPL-2.1.txt in this directory.
+Library source: https://repo.maven.apache.org/maven2/io/github/raphimc/jump3r/1.0.6/jump3r-1.0.6-sources.jar
+To rebuild with a modified library, replace the Jump3r dependency in
+clients/android/app/build.gradle and build the APK with ./listening build apk.
