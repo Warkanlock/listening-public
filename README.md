@@ -43,12 +43,12 @@ Choose a computer to host Listening. It holds the library. Open the room on the 
 With Docker running, pull the published image and start a room.
 
 ```sh
-docker pull ghcr.io/warkanlock/listening-public:1.0.9
+docker pull ghcr.io/warkanlock/listening-public:1.0.14
 docker run -d --name listening --restart unless-stopped \
   -p 127.0.0.1:8765:8765 \
   -e LISTENING_ROOM_REQUIRE_OWNER=1 \
   -v listening-config:/config -v listening-library:/library \
-  ghcr.io/warkanlock/listening-public:1.0.9
+  ghcr.io/warkanlock/listening-public:1.0.14
 docker exec -it listening /app/listening account set-owner owner
 ```
 
@@ -65,7 +65,7 @@ Enter a password when prompted. On the Docker host, open [http://127.0.0.1:8765]
 2. To join a room, enter its address or paste your invitation.
 3. To host a new room, choose **Install terminal command** from the app menu. Open Terminal, run `~/.local/bin/listening setup`, and choose a music folder.
 
-[Download for Mac](https://github.com/Warkanlock/listening-public/releases/download/v1.0.9/listening-room-1.0.9.dmg) · [Mac setup guide](clients/macos/README.md)
+[Download for Mac](https://github.com/Warkanlock/listening-public/releases/download/v1.0.14/listening-room-1.0.14.dmg) · [Mac setup guide](clients/macos/README.md)
 
 </details>
 
