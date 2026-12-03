@@ -15,6 +15,9 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.MockResponse
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -29,28 +32,7 @@ class CardPlaylistStorageTest {
         val root = File(app.cacheDir, test).apply { mkdir() }
         val folder = File(root, CARD_PLAYLIST_FOLDER).apply { mkdir() }
         val tree = DocumentsContract.buildTreeDocumentUri("music.test", "Music")
-        val resolver = ContentResolver.wrap(object : ContentProvider() {
-            fun file(uri: Uri): File {
-                val id = DocumentsContract.getDocumentId(uri)
-                return if (id == "Music") root else File(root, id.removePrefix("Music/"))
-            }
-            override fun query(uri: Uri, projection: Array<out String>?, selection: String?,
-                               selectionArgs: Array<out String>?, sortOrder: String?) = MatrixCursor(projection!!).apply {
-                val children = file(uri).listFiles() ?: throw java.io.FileNotFoundException()
-                for (child in children) newRow().apply {
-                    add(Document.COLUMN_DOCUMENT_ID, "Music/" + child.relativeTo(root).path)
-                    add(Document.COLUMN_DISPLAY_NAME, child.name)
-                    add(Document.COLUMN_MIME_TYPE, if (child.isDirectory) Document.MIME_TYPE_DIR else "application/octet-stream")
-                    add(Document.COLUMN_SIZE, child.length())
-                }
-            }
-            override fun openFile(uri: Uri, mode: String) = ParcelFileDescriptor.open(file(uri), ParcelFileDescriptor.MODE_READ_ONLY)
-            override fun onCreate() = true
-            override fun getType(uri: Uri): String? = null
-            override fun insert(uri: Uri, values: ContentValues?): Uri? = null
-            override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
-            override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
-        })
+        val resolver = readOnlyFolder(root)
         val context = object : ContextWrapper(app) {
             override fun getContentResolver() = resolver
             override fun getSharedPreferences(name: String, mode: Int) = app.getSharedPreferences(test, mode)
@@ -88,4 +70,65 @@ class CardPlaylistStorageTest {
             app.deleteSharedPreferences(test)
         }
     }
+
+    @Test fun progressCountsVerifiedMembersWhenTheirRoomAudioIsMissing() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val root = File(app.cacheDir, UUID.randomUUID().toString()).apply { mkdir() }
+        val folder = File(root, CARD_PLAYLIST_FOLDER).apply { mkdir() }
+        val tree = DocumentsContract.buildTreeDocumentUri("music.test", "Music")
+        try {
+            MockWebServer().use { server ->
+                server.start()
+                repeat(2) { server.enqueue(MockResponse().setResponseCode(404)) }
+                val origin = server.url("/").toString().removeSuffix("/")
+                val room = Room(origin, "device", "fixture", RoomNetwork(app, origin))
+                val playlist = SavedPlaylist("train", "Train", 2)
+                val marker = CardSaves.playlistMarker(origin, playlist.key)
+                val manifest = File(folder, "Train [$marker].m3u8")
+                val entries = listOf("retained", "first", "last").map { id ->
+                    val file = File(folder, "$id [${CardSaves.key(id)}].mp3").apply { writeText(id) }
+                    "#LISTENING-TRACK $id\n${file.name}"
+                }
+                manifest.writeText("#EXTM3U\n#LISTENING-PLAYLIST\n" + entries.joinToString("\n"))
+                fun recording(id: String, index: Int) = CardMember(id, SaveTrack("/api/audio/$index", id, "", "", 1.0))
+                val missing = CardMember("retained", null)
+                val source = CardTrackList(listOf(recording("first", 1), missing, missing, recording("last", 2)))
+                val events = mutableListOf<String>()
+                val saves = CardSaves(readOnlyFolder(root), tree, File(root, "scratch"), CardSaveOperation())
+                // The read-only card refuses the final manifest; a complete save must never be announced.
+                assertThrows(SecurityException::class.java) {
+                    saves.saveMp3Playlist(room, playlist, source, onTrack = { events += it }) { events += "$it ready" }
+                }
+                assertEquals(listOf("2 ready", "first", "3 ready", "last"), events)
+                assertEquals(2, server.requestCount)
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    private fun readOnlyFolder(root: File) = ContentResolver.wrap(object : ContentProvider() {
+        fun file(uri: Uri): File {
+            val id = DocumentsContract.getDocumentId(uri)
+            return if (id == "Music") root else File(root, id.removePrefix("Music/"))
+        }
+        override fun query(uri: Uri, projection: Array<out String>?, selection: String?,
+                           selectionArgs: Array<out String>?, sortOrder: String?) = MatrixCursor(projection!!).apply {
+            val children = file(uri).listFiles() ?: throw java.io.FileNotFoundException()
+            for (child in children) newRow().apply {
+                add(Document.COLUMN_DOCUMENT_ID, "Music/" + child.relativeTo(root).path)
+                add(Document.COLUMN_DISPLAY_NAME, child.name)
+                add(Document.COLUMN_MIME_TYPE, if (child.isDirectory) Document.MIME_TYPE_DIR else "application/octet-stream")
+                add(Document.COLUMN_SIZE, child.length())
+            }
+        }
+        override fun openFile(uri: Uri, mode: String) = ParcelFileDescriptor.open(file(uri), ParcelFileDescriptor.MODE_READ_ONLY)
+        override fun call(method: String, arg: String?, extras: android.os.Bundle?): android.os.Bundle? =
+            throw SecurityException("Read-only test folder")
+        override fun onCreate() = true
+        override fun getType(uri: Uri): String? = null
+        override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+        override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
+        override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
+    })
 }

@@ -125,7 +125,7 @@ class CardPlaylistCatchup(context: Context, parameters: WorkerParameters) : Work
                 android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0
             setForegroundAsync(ForegroundInfo(notificationId, report.ongoing(initial), type)).get()
         }
-        val immediate = inputData.getBoolean("immediate", false)
+        val immediate = runAttemptCount == 0 && inputData.getBoolean("immediate", false)
         return CardSaveActivity.worker.submit<Result> {
             val previouslyFailed = prefs.getBoolean("failed/$id", false)
             try {
@@ -147,6 +147,7 @@ class CardPlaylistCatchup(context: Context, parameters: WorkerParameters) : Work
                 val detail = CardPlaylistTransfer.completed(ready, source.total)
                 prefs.edit().putBoolean("saving/$id", false).putBoolean("failed/$id", false).putString(id, detail).apply()
                 if (changed) report.complete(detail, failed = false)
+                else if (previouslyFailed) report.clearPreviousNotice()
                 if (ready < source.total) Result.retry() else Result.success()
             } catch (error: Exception) {
                 if (task.cancelled) {

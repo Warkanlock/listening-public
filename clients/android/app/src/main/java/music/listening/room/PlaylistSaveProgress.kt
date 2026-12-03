@@ -124,9 +124,6 @@ internal class PlaylistSaveReport(
         notifications.createNotificationChannel(NotificationChannel(CHANNEL, "Playlist saves", NotificationManager.IMPORTANCE_LOW))
     }
 
-    private fun open(intent: Intent): PendingIntent = PendingIntent.getActivity(context, 0, intent,
-        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-
     fun ongoing(value: PlaylistSaveProgress): Notification {
         val detail = when {
             value.encodingPercent != null -> "${value.track} · Encoding ${value.encodingPercent}%"
@@ -141,7 +138,7 @@ internal class PlaylistSaveReport(
                 if (Build.VERSION.SDK_INT >= 31) setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
             }
             .setProgress(PlaylistSaveProgress.METER_MAX, value.meterValue, value.total == null)
-            .setContentIntent(open(requireNotNull(value.detailsIntent(context)))).build()
+            .setContentIntent(open(context, requireNotNull(value.detailsIntent(context)))).build()
     }
 
     fun update(value: PlaylistSaveProgress, notify: Boolean = true) {
@@ -169,15 +166,7 @@ internal class PlaylistSaveReport(
     }
 
     fun complete(detail: String, failed: Boolean) {
-        if (task.cancelled || !notifications.areNotificationsEnabled()) return
-        val intent = if (failed) requireNotNull(initial.detailsIntent(context))
-            else Intent(context, CardActivity::class.java).setData(initial.target?.card)
-                .putExtra(OPEN_SAVED_PLAYLISTS, true)
-        val icon = if (failed) android.R.drawable.stat_notify_error else android.R.drawable.stat_sys_download_done
-        val notice = Notification.Builder(context, CHANNEL).setSmallIcon(icon)
-            .setContentTitle(initial.name).setContentText(detail).setStyle(Notification.BigTextStyle().bigText(detail))
-            .setOnlyAlertOnce(true).setAutoCancel(true).setContentIntent(open(intent)).build()
-        notifications.notify(id, FINISHED, notice)
+        if (!task.cancelled) postOrDefer(context, initial, detail, failed)
     }
 
     fun finish() {
@@ -190,8 +179,47 @@ internal class PlaylistSaveReport(
 
     fun clearPreviousNotice() = notifications.cancel(id, FINISHED)
 
-    private companion object {
-        const val CHANNEL = "microSD-playlists"
-        const val FINISHED = 3219
+    companion object {
+        private const val CHANNEL = "microSD-playlists"
+        private const val FINISHED = 3219
+        private fun open(context: Context, intent: Intent) = PendingIntent.getActivity(context, 0, intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+
+        // Only the first save can open the Android permission dialog. Keep its result across recreation.
+        private fun pending(context: Context) = context.getSharedPreferences("pending_playlist_notification", Context.MODE_PRIVATE)
+
+        @Synchronized fun awaitPermission(context: Context, id: String) {
+            pending(context).edit().clear().putString("save", id).apply()
+        }
+
+        @Synchronized private fun postOrDefer(context: Context, save: PlaylistSaveProgress, detail: String, failed: Boolean) {
+            val slot = pending(context)
+            val awaiting = slot.getString("save", null) == save.id
+            if (context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()) {
+                showResult(context, save, detail, failed)
+                if (awaiting) slot.edit().clear().apply()
+            } else if (awaiting) {
+                slot.edit().putString("detail", detail).putBoolean("failed", failed).apply()
+            }
+        }
+
+        @Synchronized fun permissionResult(context: Context, save: PlaylistSaveProgress, granted: Boolean) {
+            val slot = pending(context)
+            if (slot.getString("save", null) != save.id) return
+            val detail = slot.getString("detail", null)
+            if (granted && detail != null) showResult(context, save, detail, slot.getBoolean("failed", false))
+            slot.edit().clear().apply()
+        }
+
+        private fun showResult(context: Context, save: PlaylistSaveProgress, detail: String, failed: Boolean) {
+            val intent = if (failed) requireNotNull(save.detailsIntent(context))
+                else Intent(context, CardActivity::class.java).setData(save.target?.card)
+                    .putExtra(OPEN_SAVED_PLAYLISTS, true)
+            val icon = if (failed) android.R.drawable.stat_notify_error else android.R.drawable.stat_sys_download_done
+            val notice = Notification.Builder(context, CHANNEL).setSmallIcon(icon)
+                .setContentTitle(save.name).setContentText(detail).setStyle(Notification.BigTextStyle().bigText(detail))
+                .setOnlyAlertOnce(true).setAutoCancel(true).setContentIntent(open(context, intent)).build()
+            context.getSystemService(NotificationManager::class.java).notify(save.id, FINISHED, notice)
+        }
     }
 }

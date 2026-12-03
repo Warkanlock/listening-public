@@ -119,7 +119,20 @@ internal class CardSaves(private val resolver: ContentResolver, private val tree
             }
             if (!valid) local.remove(id)
         }
-        source.members.filter { it.track == null }.forEach { retainVerified(it.id) }
+        var retained = 0
+        for (member in source.members) {
+            if (member.track != null) continue
+            retainVerified(member.id)
+            if (member.id in local) retained++
+        }
+        var lastReported = 0
+        fun reportReady(count: Int, published: Boolean = false) {
+            if (count > lastReported && (count < source.total || published)) {
+                progress(count)
+                lastReported = count
+            }
+        }
+        reportReady(retained)
         var published = emptyList<String>()
         fun checkpoint(keepLegacy: Boolean) {
             val lines = buildList {
@@ -153,19 +166,23 @@ internal class CardSaves(private val resolver: ContentResolver, private val tree
                     local[member.id] = saveTrack(room, track, CardFormat.Mp3, onEncoding = onEncoding)
                 } catch (error: CardTrackProblem) {
                     retainVerified(member.id)
-                    if (member.id !in local) problem = problem ?: "${track.title}: ${error.message}"
+                    if (member.id in local) {
+                        retained++
+                        reportReady(retained + copied)
+                    } else problem = problem ?: "${track.title}: ${error.message}"
                     continue
                 }
             }
             if (member.id in local) {
                 copied++
                 if (copied == 1 || copied % 10 == 0) checkpoint(keepLegacy = true)
-                progress(copied)
+                reportReady(retained + copied)
             }
         }
         val ready = source.members.count { it.id in local }
         checkpoint(keepLegacy = ready < source.total)
         if (problem != null) throw CardTrackProblem("$ready of ${source.total} ready. $problem")
+        reportReady(ready, published = true)
         return ready
     }
 
