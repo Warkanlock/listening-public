@@ -6,3 +6,7 @@ internal enum class RoomSetting(val title: String) {
     CONNECTION("Room connection"),
     EXTENSIONS("Extensions"),
 }
+
+internal fun RoomUi.settingsSection(title: String) = heading(title, 17f).apply {
+    setPadding(0, dp(10), 0, dp(5))
+}

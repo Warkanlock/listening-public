@@ -2,6 +2,7 @@ package music.listening.room
 
 import android.content.ContentResolver
 import android.content.Context
+import android.content.SharedPreferences
 import android.net.Uri
 import android.os.CancellationSignal
 import android.provider.DocumentsContract
@@ -21,6 +22,17 @@ internal data class CardEntry(val id: String, val name: String, val folder: Bool
 }
 
 internal object CardPlaylistStorage {
+    fun savedTree(prefs: SharedPreferences): Uri? =
+        (prefs.getString("saved_browse_tree", null) ?: prefs.getString("sd_tree", null)
+            ?: prefs.getString("tree", null))?.let(Uri::parse)
+
+    fun playlistEntries(resolver: ContentResolver, tree: Uri, parent: String, signal: CancellationSignal? = null): List<CardEntry> {
+        val children = entries(resolver, tree, parent, signal)
+        if (parent.substringAfterLast(':').substringAfterLast('/') == CARD_PLAYLIST_FOLDER) return children
+        val folder = children.firstOrNull { it.folder && it.name == CARD_PLAYLIST_FOLDER } ?: return emptyList()
+        return entries(resolver, tree, folder.id, signal)
+    }
+
     fun entries(resolver: ContentResolver, tree: Uri, parent: String, signal: CancellationSignal? = null): List<CardEntry> {
         val uri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent)
         val fields = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE)
@@ -45,24 +57,15 @@ internal object CardPlaylistStorage {
         return resolver.openInputStream(uri)?.bufferedReader()?.use { input ->
             if (input.readLine() != "#EXTM3U" || input.readLine() != "#LISTENING-PLAYLIST") emptyList()
             else input.lineSequence().mapNotNull(audio::get).filter { it.size != 0L }.toList()
-        }.orEmpty()
+        } ?: throw IOException("Playlist file unavailable")
     }
 
     fun summary(context: Context): String {
         val prefs = context.getSharedPreferences("card", Context.MODE_PRIVATE)
-        val selected = prefs.getString("sd_tree", null) ?: prefs.getString("tree", null)
-            ?: return "Choose a Music folder"
+        val tree = savedTree(prefs) ?: return "Choose a Music folder"
         return try {
-            val tree = Uri.parse(selected)
             val resolver = context.contentResolver
-            val root = DocumentsContract.getTreeDocumentId(tree)
-            val children = entries(resolver, tree, root)
-            val folder = children.firstOrNull { it.folder && it.name == CARD_PLAYLIST_FOLDER }
-            val files = when {
-                folder != null -> entries(resolver, tree, folder.id)
-                root.substringAfterLast('/').substringAfterLast(':') == CARD_PLAYLIST_FOLDER -> children
-                else -> emptyList()
-            }
+            val files = playlistEntries(resolver, tree, DocumentsContract.getTreeDocumentId(tree))
             val audio = files.filter { !it.folder && !it.playlist }.associateBy { it.name }
             val playlists = mutableSetOf<String>()
             val songs = mutableMapOf<String, CardEntry>()

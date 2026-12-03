@@ -78,7 +78,7 @@ private fun Activity.openOwnerExtensions(room: Room, ui: RoomUi) {
 
 private class ExtensionRead(private val activity: Activity, private val ui: RoomUi,
                             panel: View, private val output: LinearLayout,
-                            private val needsRoom: Boolean = true) {
+                            private val failureTitle: String, private val needsRoom: Boolean = true) {
     private var pending: MetadataRequest? = null
     val busy get() = pending != null
 
@@ -101,8 +101,13 @@ private class ExtensionRead(private val activity: Activity, private val ui: Room
     fun <T> load(loading: String, get: (MetadataRequest) -> T, render: (T) -> Unit,
              finished: () -> Unit = {}) {
         clear()
+        fun problem(detail: String) {
+            output.addView(RoomProblemView(activity, ui).apply {
+                show(failureTitle, detail, Entry("Retry") { load(loading, get, render, finished) })
+            })
+        }
         if (needsRoom && RoomReachability.offline) {
-            output.addView(ui.label("Room unreachable.", color = ui.secondary))
+            problem("Reconnect to your room to try again.")
             finished()
             return
         }
@@ -116,7 +121,7 @@ private class ExtensionRead(private val activity: Activity, private val ui: Room
                 pending = null
                 output.removeAllViews()
                 result.onSuccess(render).onFailure { error ->
-                    output.addView(ui.label(error.message ?: "Couldn’t read room extensions.", color = ui.secondary))
+                    problem(if (needsRoom) roomProblemDetail(error) else "Connect to the internet to check the public catalog.")
                 }
                 finished()
             }
@@ -134,30 +139,30 @@ internal fun Activity.roomExtensionsPanel(room: Room, ui: RoomUi, embedded: Bool
     val content = if (embedded) ui.column(2) else style.column()
     val panel = ui.scroll(content)
     val status = ui.column().apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
-    val read = ExtensionRead(this, ui, panel, status)
+    val read = ExtensionRead(this, ui, panel, status, "Couldn’t load room extensions")
     fun refresh() = read.load("Loading extensions…", room::extensionInventory, { inventory ->
         for (plugin in inventory.plugins) {
-            status.addView(ui.line())
             status.addView(ui.column().apply {
-                setPadding(0, ui.dp(4), 0, ui.dp(4))
+                setPadding(0, ui.dp(5), 0, ui.dp(5))
                 addView(ui.label(plugin.name))
-                val detail = listOf(plugin.id.takeIf { it != plugin.name }.orEmpty(), plugin.version, plugin.state)
-                addView(ui.label(detail.filter(String::isNotBlank).joinToString(" · "), 14f, ui.secondary))
+                addView(ui.label(listOf(plugin.state, plugin.version).filter(String::isNotBlank)
+                    .joinToString(" · "), 14f, ui.secondary))
             })
+            status.addView(ui.line())
         }
         inventory.note?.let { status.addView(ui.label(it, color = ui.secondary)) }
         if (!inventory.ownerCatalog) status.addView(ui.label("The room owner can view the install catalog.", 14f, ui.secondary))
     })
     with(ui) {
         content.addView(row().apply {
-            addView(heading("Room plugins", 18f), LinearLayout.LayoutParams(0, -2, 1f))
+            addView(settingsSection("In this room"), LinearLayout.LayoutParams(0, -2, 1f))
             addView(iconButton("Refresh extensions", Mark.REFRESH, outlined = false, action = ::refresh),
                 LinearLayout.LayoutParams(dp(48), dp(48)))
         })
         content.addView(status)
-        content.addView(style.link("Published plugins", "Listening Plugins on GitHub") { showPublishedPlugins(ui) })
-        content.addView(style.link("Download engines") { showDownloadEngines(room, ui) })
-        content.addView(style.link("Open room catalog in browser") { openOwnerExtensions(room, ui) })
+        content.addView(settingsSection("Catalogs"))
+        content.addView(style.link("Published plugins", "GitHub") { showPublishedPlugins(ui) })
+        content.addView(style.link("Manage room extensions", "Open in browser") { openOwnerExtensions(room, ui) })
     }
     val reachabilityChanged: () -> Unit = {
         runOnUiThread { if (panel.isAttachedToWindow) refresh() }
@@ -177,7 +182,7 @@ private fun Activity.showPublishedPlugins(ui: RoomUi) {
     val body = style.column()
     val panel = ui.scroll(body)
     val status = ui.column().apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
-    val read = ExtensionRead(this, ui, panel, status, needsRoom = false)
+    val read = ExtensionRead(this, ui, panel, status, "Couldn’t load extension catalog", needsRoom = false)
     fun refresh() = read.load("Loading published plugins…", ::fetchPublishedPlugins, { plugins ->
         if (plugins.isEmpty()) status.addView(ui.label("The publisher’s catalog is empty.", color = ui.secondary))
         for (plugin in plugins) {
@@ -197,14 +202,14 @@ private fun Activity.showPublishedPlugins(ui: RoomUi) {
     refresh()
 }
 
-private fun Activity.showDownloadEngines(room: Room, ui: RoomUi) {
+internal fun Activity.showDownloadEngines(room: Room, ui: RoomUi) {
     val style = SongDetailsStyle(ui)
     val body = style.column()
     val panel = ui.scroll(body)
     val selection = ui.column().apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
     val checks = ui.column().apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
-    val read = ExtensionRead(this, ui, panel, selection)
-    val health = ExtensionRead(this, ui, panel, checks)
+    val read = ExtensionRead(this, ui, panel, selection, "Couldn’t load download engines")
+    val health = ExtensionRead(this, ui, panel, checks, "Couldn’t check download engines")
     fun refresh() = read.load("Checking download engines…", { room.metadata("/api/extensions/sources", it::bind) }, { data ->
         val selected = data.optJSONObject("selection")
         if (selected == null) selection.addView(ui.label("Selection unavailable.", color = ui.secondary))
@@ -241,8 +246,10 @@ private fun Activity.showDownloadEngines(room: Room, ui: RoomUi) {
             refresh()
         }, { check.isEnabled = !RoomReachability.offline })
     }
+    body.addView(ui.settingsSection("Selected engines"))
     body.addView(selection)
-    body.addView(style.link("Choose engines in browser", "Room owner access required") { openOwnerExtensions(room, ui) })
+    body.addView(style.link("Choose engines", "Open room settings in browser") { openOwnerExtensions(room, ui) })
+    body.addView(ui.settingsSection("Diagnostics"))
     body.addView(ui.row(4).apply {
         addView(check, LinearLayout.LayoutParams(0, -2, 1f))
         addView(ui.iconButton("Refresh download engines", Mark.REFRESH, outlined = false, action = ::refresh), LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)))
@@ -257,7 +264,7 @@ private fun Activity.showDownloadEngines(room: Room, ui: RoomUi) {
             }
         }
     }
-    val dialog = style.dialog(this, "Download engines", panel, backLabel = "Back to extensions", compact = true)
+    val dialog = style.dialog(this, "Download engines", panel, backLabel = "Back to settings", compact = true)
     dialog.setOnDismissListener { RoomReachability.removeListener(reachabilityChanged) }
     dialog.show()
     RoomReachability.addListener(reachabilityChanged)

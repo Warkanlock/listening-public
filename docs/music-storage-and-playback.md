@@ -84,16 +84,16 @@ On Android, open **Device files → Save for offline → Camping mode**. Choose 
 
 ### Save playlists to Android device files
 
-1. On your home Wi-Fi, open **Device files → Save for offline**. Use your private invitation to connect.
-2. Choose **Original**, **Compact Opus**, or **Compact AAC** under **Mobile audio**, then select a playlist.
-3. Grant write access to the card’s **Music** folder if prompted. Confirm **Save to card** and leave the save screen open until it finishes.
-4. Open **Device files → Saved playlists** and choose the playlist. Use **Resume** to pick up where you left off.
+1. Open **Library → Playlists**, choose a playlist, and tap **Save playlist to microSD**. Listening uses the paired room connection.
+2. Choose the removable card’s **Music** folder when Android asks. On a metered connection, choose **Use data** for this playlist or **Wait for Wi-Fi**.
+3. Listening copies the available tracks as MP3s and continues when you leave the screen. Check progress on the save screen.
+4. Open **Settings → Saved playlists** and choose the playlist to listen offline.
 
 The save includes the room’s ready tracks in playlist order. Select the same playlist again to resume an interrupted transfer or pick up changes. Listening reuses matching verified files already on the card. Saved music plays with both radios off. You can also copy ordinary exported files over USB with your device’s file tools or use a file-sync app to mirror them. Keep the server’s live SQLite database outside the synced folder. [Android device files guide](../clients/android/README.md#play-or-save-device-files)
 
 ### Sync the Android app
 
-On the server, enable **Settings → Devices → Allow offline sync** for the phone. On the phone, select **Settings → Keep an offline library → Enable and sync**. Leave the app open for the first sync. The app saves the catalog first, then copies available original audio into a private SQLite database. Entries whose audio has yet to arrive say **Not saved on phone**.
+On the server, enable **Settings → Devices → Allow offline sync** for the phone. On the phone, open **Settings → Offline library**, tap **Enable library sync**, and choose **Selected music** or **Full library**. Leave the app open for the first sync. The app saves the catalog first, then copies available original audio into a private SQLite database. Entries whose audio has yet to arrive say **Not saved on phone**.
 
 Use **On this phone** to play from that database with the phone’s own queue. **Listen with the room** returns to the shared player. **Sync now** retries interrupted transfers and reuses completed copies. Audio imported through **Add song from phone** goes back to the server for verification on the next sync. [Android offline library guide](../clients/android/README.md#take-a-room-offline)
 

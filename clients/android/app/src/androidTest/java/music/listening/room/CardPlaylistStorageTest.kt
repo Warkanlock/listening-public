@@ -57,7 +57,8 @@ class CardPlaylistStorageTest {
         }
         try {
             assertEquals("Choose a Music folder", CardPlaylistStorage.summary(context))
-            context.getSharedPreferences("card", Context.MODE_PRIVATE).edit().putString("tree", tree.toString()).commit()
+            val prefs = context.getSharedPreferences("card", Context.MODE_PRIVATE)
+            prefs.edit().putString("tree", tree.toString()).commit()
             val song = File(folder, "Song [${"d".repeat(64)}].mp3").apply { writeBytes(ByteArray(2048)) }
             val empty = File(folder, "Empty.mp3").apply { createNewFile() }
             File(folder, "Orphan.mp3").writeBytes(ByteArray(4096))
@@ -70,6 +71,13 @@ class CardPlaylistStorageTest {
             File(folder, "Morning [${"b".repeat(20)}].m3u8").writeText(header + song.name)
             File(folder, "Other [${"c".repeat(20)}].m3u8").writeText("#EXTM3U\nOrphan.mp3")
             val size = Formatter.formatShortFileSize(context, 2048L)
+            assertEquals("2 playlists · 1 song · $size", CardPlaylistStorage.summary(context))
+            val other = File(root, "Other").apply { mkdir() }
+            val emptyTree = DocumentsContract.buildTreeDocumentUri("music.test", "Music/${other.name}").toString()
+            prefs.edit().putString("sd_tree", emptyTree).commit()
+            assertEquals("No saved playlists", CardPlaylistStorage.summary(context))
+            val chosen = DocumentsContract.buildTreeDocumentUri("music.test", "Music/$CARD_PLAYLIST_FOLDER")
+            prefs.edit().putString("saved_browse_tree", chosen.toString()).commit()
             assertEquals("2 playlists · 1 song · $size", CardPlaylistStorage.summary(context))
             song.delete()
             assertEquals("No saved playlists", CardPlaylistStorage.summary(context))

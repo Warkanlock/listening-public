@@ -75,6 +75,29 @@ internal class Room(val origin: String, val id: String, private val token: Strin
             }
         }
 
+        /** An explicit playlist save starts on the user's working room route, including a VPN. */
+        fun connectForPlaylistSave(context: Context, replica: String, allowMetered: Boolean, onCall: (Call) -> Unit): Room {
+            val card = load(context, homeWifi = true, expectedReplica = replica) ?: throw PairingRequired()
+            val primary = load(context, expectedReplica = replica)
+            fun verified(pairing: Room, homeWifi: Boolean): Room {
+                val network = RoomNetwork(context, pairing.origin, homeWifi, onCall, RoomProof(pairing.id, pairing.token),
+                    unmeteredOnly = !allowMetered)
+                return Room(pairing.origin, pairing.id, pairing.token, network, replica, card.cardOrigin,
+                    observeReachability = false).also { it.requireCatalog() }
+            }
+            if (primary == null) return verified(card, homeWifi = true)
+            try {
+                return verified(primary, homeWifi = false)
+            } catch (first: IOException) {
+                if (first !is PairingRequired && first !is RoomUnreachable) throw first
+                try {
+                    return verified(card, homeWifi = true)
+                } catch (alternate: RoomUnreachable) {
+                    throw first
+                }
+            }
+        }
+
         fun forget(context: Context, replicaId: String) {
             for (name in listOf(PREFS, CARD_WIFI, RECOVERY)) {
                 val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
@@ -218,6 +241,12 @@ internal class Room(val origin: String, val id: String, private val token: Strin
                     Reply(response.code, cookie, response.body?.string().orEmpty())
                 }
             } catch (error: PairingRequired) {
+                throw error
+            } catch (error: RoomHttpError) {
+                throw error
+            } catch (error: UserFacingProblem) {
+                throw error
+            } catch (error: MeteredPlaylistSave) {
                 throw error
             } catch (error: IOException) {
                 if (activeCall?.isCanceled() == true && error !is java.io.InterruptedIOException) throw error

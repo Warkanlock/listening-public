@@ -79,7 +79,7 @@ class OfflineLibraryTest {
         library.fullLibrary = false
         library.enabled = true
         library.saveCollection("playlist:evening", "Evening", listOf(member, member))
-        val pending = "Synced library · 0 songs ready\nEvening · 0 of 2 ready"
+        val pending = "No songs in app storage\nEvening · 0 of 2 ready"
         assertEquals(pending, library.storageSummary())
         val server = MockWebServer()
         server.start()
@@ -102,7 +102,7 @@ class OfflineLibraryTest {
             server.enqueue(MockResponse().setBody(Buffer().write(bytes)))
             assertTrue(ReplicaSync.run(room, library) { false })
             val size = android.text.format.Formatter.formatShortFileSize(app, bytes.size.toLong())
-            assertEquals("Synced library · 1 song ready · $size\nEvening · 2 of 2 ready", library.storageSummary())
+            assertEquals("1 song ready · $size\nEvening · 2 of 2 ready", library.storageSummary())
             assertArrayEquals(bytes, library.stream(hash).readBytes())
         } finally { server.shutdown() }
     }
