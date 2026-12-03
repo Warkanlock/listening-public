@@ -92,6 +92,7 @@ internal class CardSaves(private val resolver: ContentResolver, private val tree
     fun saveMp3Playlist(room: Room, playlist: SavedPlaylist, source: CardTrackList,
                         onEncoding: (Int) -> Unit = {}, onTrack: (CardMember) -> Unit = {},
                         previousFiles: Map<String, String> = emptyMap(), onFile: (String, String?) -> Unit = { _, _ -> },
+                        onMissing: (Int) -> Unit = {},
                         progress: (Int) -> Unit): Int {
         val marker = playlistMarker(room.cardOrigin, playlist.key)
         val name = "${safe(playlist.name)} [$marker].m3u8"
@@ -137,6 +138,7 @@ internal class CardSaves(private val resolver: ContentResolver, private val tree
             if (retainedIds.add(member.id)) retainVerified(member.id)
             if (member.id in local) retained++
         }
+        onMissing(source.total - source.tracks.size - retained)
         var lastReported = 0
         fun reportReady(count: Int, published: Boolean = false) {
             if (count > lastReported && (count < source.total || published)) {

@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
@@ -34,15 +35,38 @@ class CardSaveActivity : Activity() {
     private var statusKey: String? = null
     private lateinit var progress: PlaylistSaveProgressView
     private lateinit var browse: Button
+    private lateinit var browseCard: Button
+    private lateinit var offlineCounts: TextView
+    private lateinit var playSaved: Button
+    private var saveTarget: PlaylistSaveTarget? = null
+    private var cardContents: Result<SavedCardPlaylist?>? = null
+    private var cardRead: CancellationSignal? = null
+    private var readAgain = false
+    private var readingEnabled = false
+    private var starting = false
+    private val cardReader = Executors.newSingleThreadExecutor()
+    private var cardReadScheduled = false
+    private val refreshCard = Runnable {
+        cardReadScheduled = false
+        readSavedPlaylist()
+    }
     private var transfers = emptyList<PlaylistSaveProgress>()
     private val transferObserver: (List<PlaylistSaveProgress>) -> Unit = {
+        val previous = transfers.firstOrNull { it.id == statusKey }
         transfers = it
+        val live = transfers.firstOrNull { it.id == statusKey }
+        if (live != null) starting = false
+        if (previous?.ready != live?.ready || previous?.total != live?.total) scheduleCardRead()
         renderTransferStatus()
     }
     private var choosingFolder = false
     private val statusListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         val id = statusKey
-        if (id != null && (key == id || key == "failed/$id" || key == "pair/$id" || key == "saving/$id")) renderTransferStatus()
+        if (id != null && (key == id || key == "failed/$id" || key == "pair/$id" ||
+                key == "saving/$id" || key == "waiting/$id")) {
+            scheduleCardRead()
+            renderTransferStatus()
+        }
     }
     private var operation: CardSaveOperation? = null
     private lateinit var status: TextView
@@ -80,6 +104,17 @@ class CardSaveActivity : Activity() {
         }
         val layout = ui.column(6)
         frame.addView(ui.scroll(layout), LinearLayout.LayoutParams(-1, 0, 1f))
+        if (directSave && selected != null) {
+            layout.addView(ui.heading(selected.name, 20f))
+            offlineCounts = ui.label("", 15f).apply { visibility = View.GONE }
+            layout.addView(offlineCounts)
+            playSaved = ui.button("Play saved songs", true) {
+                val target = saveTarget ?: return@button
+                startActivity(CardActivity.savedPlaylist(this, target.card, target,
+                    marker = cardContents?.getOrNull()?.marker, playSaved = true))
+            }.apply { isEnabled = false }
+            layout.addView(playSaved)
+        }
         val instructions = when {
             directSave && selected != null -> "Save MP3s from ${selected.name} to your microSD card."
             selected != null -> "Save ${selected.available} playable ${if (selected.available == 1) "song" else "songs"} from ${selected.name} to your Music folder over Wi-Fi."
@@ -131,25 +166,32 @@ class CardSaveActivity : Activity() {
         }
         setContentView(frame)
         val folders = getSharedPreferences("card", MODE_PRIVATE)
+        val musicFolder = folders.getString("tree", null)?.let(Uri::parse)
         val viewingSave = directSave && intent.getBooleanExtra(VIEW_PLAYLIST_SAVE, false)
         tree = when {
             state?.getString("music_tree") != null -> Uri.parse(state.getString("music_tree"))
             viewingSave -> intent.data
-            directSave -> folders.getString("sd_tree", null)?.let(Uri::parse) ?: folders.getString("tree", null)?.let(Uri::parse)
-            else -> folders.getString("tree", null)?.let(Uri::parse)
+            directSave -> folders.getString("sd_tree", null)?.let(Uri::parse)
+                ?: musicFolder?.takeIf { CardPlaylistTransfer.isRemovableFolder(this, it) }
+            else -> musicFolder
         }
         if (directSave && selected != null) {
             format.visibility = View.GONE
             action.text = "Save to microSD"
             action.setOnClickListener { startCardTransfer(selected) }
-            layout.addView(ui.button("Open Saved playlists") {
-                val target = tree?.let { PlaylistSaveTarget(requireNotNull(intent.getStringExtra(PLAYLIST_REPLICA)), selected.key, it) }
-                startActivity(CardActivity.savedPlaylist(this, tree, target))
-            })
+            layout.addView(ui.button("Browse playlists on microSD") {
+                val card = tree ?: return@button
+                startActivity(CardActivity.savedPlaylist(this, card,
+                    replica = intent.getStringExtra(PLAYLIST_REPLICA)))
+            }.also { browseCard = it })
             choosingFolder = state?.getBoolean("choosing_folder") == true
-            if (state == null && !viewingSave) startCardTransfer(selected)
-            else {
-                statusKey = tree?.let { CardPlaylistTransfer.statusKey(intent.getStringExtra(PLAYLIST_REPLICA)!!, selected.key, it) }
+            attachSave(selected)
+            val alreadyRequested = statusKey?.let {
+                transferStatus.contains(it) || CardPlaylistTransfer.isRunning(it)
+            } == true
+            if (state == null && !viewingSave && !alreadyRequested) {
+                startCardTransfer(selected)
+            } else {
                 status.text = "Choose a Music folder on your microSD card."
                 renderTransferStatus()
             }
@@ -168,7 +210,11 @@ class CardSaveActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
-        if (directSave) PlaylistSaveTransfers.observe(transferObserver)
+        if (directSave) {
+            readingEnabled = true
+            PlaylistSaveTransfers.observe(transferObserver)
+            readSavedPlaylist()
+        }
         transferStatus.registerOnSharedPreferenceChangeListener(statusListener)
         renderTransferStatus()
     }
@@ -176,6 +222,21 @@ class CardSaveActivity : Activity() {
     private fun renderTransferStatus() {
         val id = statusKey ?: return
         val live = transfers.firstOrNull { it.id == id }
+        val saved = cardContents?.getOrNull()
+        val detail = transferStatus.getString(id, null)
+        val waiting = transferStatus.getBoolean("waiting/$id", detail == LEGACY_WAITING)
+        val counts = saved?.let {
+            buildList {
+                add("${it.ready} ready to play offline")
+                if (it.target != null && !it.awaitingRoster) {
+                    add("${it.waitingToSave} " + if (live != null && !live.queued) "still saving" else "waiting to save")
+                    add("${it.missingFromRoom} missing from the Room")
+                }
+            }.joinToString("\n")
+        } ?: "0 ready to play offline".takeIf { cardContents?.isSuccess == true }
+        if (offlineCounts.text != counts.orEmpty()) offlineCounts.text = counts.orEmpty()
+        offlineCounts.visibility = if (counts == null) View.GONE else View.VISIBLE
+        playSaved.isEnabled = (saved?.ready ?: 0) > 0
         progress.render(live)
         browse.visibility = if (live == null) View.GONE else View.VISIBLE
         if (live != null) {
@@ -184,7 +245,7 @@ class CardSaveActivity : Activity() {
             action.visibility = View.GONE
             return
         }
-        val detail = transferStatus.getString(id, null) ?: return
+        if (detail == null) return
         if (transferStatus.getBoolean("failed/$id", false)) {
             status.visibility = View.GONE
             action.visibility = View.GONE
@@ -193,10 +254,65 @@ class CardSaveActivity : Activity() {
             problem.show("Couldn’t finish playlist save", detail, recovery)
         } else {
             problem.clear()
-            status.text = detail
-            status.visibility = View.VISIBLE
+            val saving = transferStatus.getBoolean("saving/$id", false)
+            starting = starting && saving
+            val message = when {
+                waiting -> "Waiting for Wi-Fi to save."
+                starting -> detail
+                saving -> "Save interrupted. Refresh playlist to continue."
+                cardContents?.isFailure == true -> "Can’t read the microSD. Check that it’s inserted."
+                cardContents == null -> ""
+                saved?.awaitingRoster == true -> "Waiting for the playlist song list."
+                saved == null -> "No songs from this playlist on the microSD."
+                saved.missingFromRoom > 0 -> "Listening checks for missing Room audio on Wi-Fi."
+                else -> ""
+            }
+            status.text = message
+            status.visibility = if (message.isEmpty()) View.GONE else View.VISIBLE
             action.text = "Refresh playlist"
-            action.visibility = if (transferStatus.getBoolean("saving/$id", false)) View.GONE else View.VISIBLE
+            action.visibility = if (starting) View.GONE else View.VISIBLE
+        }
+    }
+
+    private fun attachSave(choice: SavedPlaylist) {
+        val replica = requireNotNull(intent.getStringExtra(PLAYLIST_REPLICA))
+        val target = tree?.let { PlaylistSaveTarget(replica, choice.key, it) }
+        browseCard.isEnabled = target != null
+        if (target == saveTarget) return
+        cardRead?.cancel()
+        cardRead = null
+        cardContents = null
+        saveTarget = target
+        statusKey = target?.let { CardPlaylistTransfer.statusKey(it.replica, it.key, it.card) }
+        scheduleCardRead()
+    }
+
+    private fun scheduleCardRead() {
+        if (!readingEnabled || cardReadScheduled) return
+        cardReadScheduled = true
+        status.postDelayed(refreshCard, 550L)
+    }
+
+    private fun readSavedPlaylist() {
+        val target = saveTarget ?: return
+        if (cardRead != null) {
+            readAgain = true
+            return
+        }
+        val signal = CancellationSignal()
+        cardRead = signal
+        cardReader.execute {
+            val result = runCatching { CardPlaylistStorage.savedPlaylist(this, target, signal) }
+            runOnUiThread {
+                if (cardRead !== signal) return@runOnUiThread
+                cardRead = null
+                cardContents = result
+                renderTransferStatus()
+                if (readAgain) {
+                    readAgain = false
+                    scheduleCardRead()
+                }
+            }
         }
     }
 
@@ -210,22 +326,24 @@ class CardSaveActivity : Activity() {
         val card = writableFolder() ?: return
         getSharedPreferences("card", MODE_PRIVATE).edit().putString("sd_tree", card.toString()).remove("saved_browse_tree").apply()
         val replica = requireNotNull(intent.getStringExtra(PLAYLIST_REPLICA))
-        val id = CardPlaylistTransfer.statusKey(replica, choice.key, card)
-        statusKey = id
+        attachSave(choice)
+        val id = requireNotNull(statusKey)
         if (CardPlaylistTransfer.isRunning(id)) {
             renderTransferStatus()
             return
         }
         fun start(allowMetered: Boolean) = startWithNotificationOffer(id) {
-            transferStatus.edit().putBoolean("failed/$id", false).putBoolean("saving/$id", true).putString(id, "Starting the MP3 save…").apply()
+            starting = true
+            transferStatus.edit().putBoolean("failed/$id", false).putBoolean("saving/$id", true)
+                .remove("waiting/$id").putString(id, "Starting the MP3 save…").apply()
             startForegroundService(Intent(this, CardPlaylistTransfer::class.java).setData(card)
                 .putExtra("replica", replica).putExtra("key", choice.key).putExtra("name", choice.name)
                 .putExtra("allow_metered", allowMetered))
         }
         fun waitForNetwork() = startWithNotificationOffer(id) {
-            CardPlaylistCatchup.schedule(this, replica, card, choice, immediate = true)
             transferStatus.edit().putBoolean("failed/$id", false)
-                .putBoolean("saving/$id", false).putString(id, "Queued. Saving will start on an unmetered connection.").apply()
+                .putBoolean("saving/$id", false).putBoolean("waiting/$id", true).putString(id, "Waiting for Wi-Fi to save.").apply()
+            CardPlaylistCatchup.schedule(this, replica, card, choice, immediate = true)
         }
         val connectivity = getSystemService(android.net.ConnectivityManager::class.java)
         when {
@@ -575,11 +693,23 @@ class CardSaveActivity : Activity() {
     override fun onStop() {
         if (directSave) PlaylistSaveTransfers.remove(transferObserver)
         transferStatus.unregisterOnSharedPreferenceChangeListener(statusListener)
+        readingEnabled = false
+        status.removeCallbacks(refreshCard)
+        cardReadScheduled = false
+        cardRead?.cancel()
+        cardRead = null
+        readAgain = false
         operation?.cancel()
         super.onStop()
     }
 
+    override fun onDestroy() {
+        cardReader.shutdownNow()
+        super.onDestroy()
+    }
+
     companion object {
+        private const val LEGACY_WAITING = "Queued. Saving will start on an unmetered connection."
         private const val SAVE_NOTIFICATION_PERMISSION = 3217
         private const val PICK_FOLDER = 1
         private const val CONNECT_FOR_TRIP = 2

@@ -166,12 +166,16 @@ class CardPlaylistStorageTest {
             assertEquals(listOf("First", "Still waiting", "First"), read().songs.map { it.title })
             assertEquals(listOf("Saving…", "Waiting for room audio", "Saving…"), read().songs.map { it.status(live) })
             assertEquals("1 playlist · 0 of 2 songs ready", CardPlaylistStorage.summary(context))
+            assertEquals(2, read().waitingToSave)
+            assertEquals(1, read().missingFromRoom)
 
             val mp3 = File(folder, "First.mp3").apply { writeText("verified audio fixture") }
             // The final or checkpoint M3U may not have been published yet.
             assertEquals(0, read().ready)
             CardSavedCatalog.file(context, id, "first", mp3.name)
             assertEquals("2 of 3 songs ready", read().countLabel(null))
+            assertEquals(0, read().waitingToSave)
+            assertEquals(1, read().missingFromRoom)
             assertEquals(listOf(mp3.name, null, mp3.name), read().songs.map { it.audio?.name })
             mp3.delete()
             assertEquals(0, read().ready)
@@ -222,6 +226,8 @@ class CardPlaylistStorageTest {
 
             CardSavedCatalog.record(context, target, "Train", marker, source)
             assertEquals(3, read().ready)
+            val saveScreen = requireNotNull(CardPlaylistStorage.savedPlaylist(context, target, CancellationSignal()))
+            assertEquals(listOf(first.name, valid.name), saveScreen.songs.map { it.audio?.name })
             CardSavedCatalog.file(context, id, "first", null)
             assertEquals(listOf(null, valid.name, legacy.name), read().songs.map { it.audio?.name })
             CardSavedCatalog.record(context, target, "Train", marker, source)

@@ -23,7 +23,7 @@ internal class PlaylistSaveProgressView(context: Context, private val ui: RoomUi
         maxLines = if (detailed) 2 else 1
         ellipsize = TextUtils.TruncateAt.END
     }
-    private val count = ui.label("", 14f, ui.secondary)
+    private val percent = ui.label("", 14f, ui.secondary)
     private val stage = ui.label("", 14f, ui.secondary).apply {
         maxLines = if (detailed) 2 else 1
         ellipsize = TextUtils.TruncateAt.END
@@ -64,7 +64,7 @@ internal class PlaylistSaveProgressView(context: Context, private val ui: RoomUi
         background = ui.surface(if (detailed) ui.card else ui.fog, if (detailed) ui.rule else null)
         addView(ui.row(6).apply {
             addView(name, LayoutParams(0, -2, 1f))
-            addView(count)
+            if (!detailed) addView(percent)
         })
         addView(meter, LayoutParams(-1, ui.dp(if (detailed) 10 else 6)).apply { topMargin = ui.dp(3) })
         addView(ui.row(6).apply {
@@ -82,14 +82,18 @@ internal class PlaylistSaveProgressView(context: Context, private val ui: RoomUi
         current = save
         visibility = if (save == null) View.GONE else View.VISIBLE
         if (save == null) return
-        val total = save.total
-        val countText = if (total == null) "" else "${save.ready} / $total"
-        val progressName = (if (save.queued) "Queued" else "Saving") + " · " + save.name
+        val total = save.saveable
+        val phase = if (save.queued) "Queued for microSD" else "Saving to microSD"
+        val progressName = if (detailed) phase else "$phase · ${save.name}"
         if (name.text != progressName) name.text = progressName
-        if (count.text != countText) count.text = countText
-        count.visibility = if (countText.isEmpty()) View.GONE else View.VISIBLE
-        meter.isIndeterminate = total == null || total == 0
-        if (total != null && total > 0) {
+        if (!detailed) {
+            val value = "${save.meterValue * 100 / PlaylistSaveProgress.METER_MAX}%"
+            if (percent.text != value) percent.text = value
+            percent.visibility = if (total != null && total > 0 && !save.queued) View.VISIBLE else View.GONE
+        }
+        meter.visibility = if (total == 0) View.GONE else View.VISIBLE
+        meter.isIndeterminate = total == null
+        if (total != null) {
             meter.max = PlaylistSaveProgress.METER_MAX
             meter.progress = save.meterValue
         }
@@ -103,14 +107,14 @@ internal class PlaylistSaveProgressView(context: Context, private val ui: RoomUi
             save.queued -> "Waiting to start"
             total == null -> "Checking playlist…"
             encoding != null -> "Converting to MP3 · $encoding%" + (save.track?.let { " · $it" } ?: "")
-            save.track != null -> save.track
+            save.track != null -> "Working on ${save.track}"
             else -> "Preparing MP3s…"
         }
         val stageText = if (!detailed && others > 0) "+$others queued · $detail" else detail
         if (stage.text != stageText) stage.text = stageText
         meter.contentDescription = "Playlist save progress for ${save.name}"
         if (Build.VERSION.SDK_INT >= 30) meter.stateDescription =
-            if (total == null) detail else "${save.ready} of $total songs ready"
+            if (total == null) detail else "${save.ready} of $total MP3s verified"
     }
 
     override fun onAttachedToWindow() {

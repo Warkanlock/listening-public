@@ -38,6 +38,8 @@ internal data class SavedCardPlaylist(
     val awaitingRoster: Boolean = false, val completed: Boolean = false,
 ) {
     val ready = songs.count { it.audio != null }
+    val waitingToSave = songs.count { it.audio == null && it.available }
+    val missingFromRoom = songs.count { it.audio == null && !it.available }
     val id = target?.let { CardPlaylistTransfer.statusKey(it.replica, it.key, it.card) } ?: requireNotNull(marker)
 
     fun countLabel(live: PlaylistSaveProgress?): String = when {
@@ -105,10 +107,23 @@ internal object CardPlaylistStorage {
     fun tracks(resolver: ContentResolver, tree: Uri, playlist: CardEntry, audio: Map<String, CardEntry>): List<CardEntry> =
         manifestSongs(resolver, tree, playlist, audio).orEmpty().mapNotNull { it.audio }
 
-    fun savedPlaylists(context: Context, tree: Uri, signal: CancellationSignal? = null, replica: String? = null): List<SavedCardPlaylist> {
+    fun savedPlaylist(context: Context, target: PlaylistSaveTarget, signal: CancellationSignal): SavedCardPlaylist? {
+        val playlists = savedPlaylists(context, target.card, signal, target.replica, forMicroSdSave = true)
+        val marker = marker(context, target.replica, target.key)
+        return playlists.firstOrNull { it.target?.key == target.key }
+            ?: playlists.firstOrNull { marker != null && it.marker == marker }
+    }
+
+    fun marker(context: Context, replica: String, key: String): String? =
+        Room.load(context, homeWifi = true, expectedReplica = replica)?.let { CardSaves.playlistMarker(it.cardOrigin, key) }
+
+    fun savedPlaylists(context: Context, tree: Uri, signal: CancellationSignal? = null, replica: String? = null,
+                       forMicroSdSave: Boolean = false): List<SavedCardPlaylist> {
         val resolver = context.contentResolver
         val files = playlistEntries(resolver, tree, DocumentsContract.getTreeDocumentId(tree), signal)
-        val audio = files.filter { !it.folder && !it.playlist && it.size != 0L }.associateBy { it.name }
+        val audio = files.filter {
+            !it.folder && !it.playlist && it.size != 0L && (!forMicroSdSave || it.name.endsWith(".mp3", ignoreCase = true))
+        }.associateBy { it.name }
         val manifests = mutableMapOf<String, SavedCardPlaylist>()
         for (file in files.filter { it.playlist }) {
             signal?.throwIfCanceled()
@@ -138,7 +153,8 @@ internal object CardPlaylistStorage {
             }
             val retained = when {
                 !saved.hasRoster -> old
-                songs.isEmpty() -> emptyList()
+                // Save progress and playback use the current roster once the Room supplies it.
+                songs.isEmpty() || forMicroSdSave -> emptyList()
                 else -> old.filter { it.memberId == null && it.audio?.id !in known }
             }
             playlists += SavedCardPlaylist(saved.name, saved.marker, saved.target, songs + retained, !saved.hasRoster, saved.completed)

@@ -25,6 +25,7 @@ internal class SavedCardBrowser(
         const val MARKER = "saved_marker"
         const val SONG = "saved_song"
         const val MEMBER = "saved_member"
+        const val PLAY = "saved_play_now"
     }
 
     private sealed interface Row {
@@ -42,6 +43,7 @@ internal class SavedCardBrowser(
     private var marker: String? = null
     private var requestedSong = -1
     private var requestedMember: String? = null
+    private var playOnOpen = false
     private var previousPosition = 0
     private var previousOffset = 0
     var nested = false
@@ -132,6 +134,7 @@ internal class SavedCardBrowser(
         marker = input.getString(MARKER)
         requestedSong = input.getInt(SONG, -1)
         requestedMember = input.getString(MEMBER)
+        playOnOpen = input.getBoolean(PLAY)
     }
 
     fun remember(out: Bundle) {
@@ -141,12 +144,12 @@ internal class SavedCardBrowser(
         out.putString(MARKER, marker)
         out.putInt(SONG, requestedSong)
         out.putString(MEMBER, requestedMember)
+        out.putBoolean(PLAY, playOnOpen)
     }
 
     private fun selected() = playlists.firstOrNull {
-        (key != null && it.target?.replica == replica && it.target?.key == key) ||
-            (marker != null && marker == it.marker)
-    }
+        key != null && it.target?.replica == replica && it.target?.key == key
+    } ?: playlists.firstOrNull { marker != null && marker == it.marker }
 
     private fun select(playlist: SavedCardPlaylist) {
         nested = true
@@ -171,6 +174,7 @@ internal class SavedCardBrowser(
         marker = null
         requestedSong = -1
         requestedMember = null
+        playOnOpen = false
         rebuild()
     }
 
@@ -201,6 +205,10 @@ internal class SavedCardBrowser(
             if (next >= 0 && next != position) list.setSelectionFromTop(next, offset)
         }
         val p = selected() ?: return
+        if (playOnOpen) {
+            playOnOpen = false
+            playSelected()
+        }
         if (requestedSong >= 0 && p.songs.isNotEmpty()) {
             val index = requestedSong
             val id = requestedMember

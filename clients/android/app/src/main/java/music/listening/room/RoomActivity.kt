@@ -832,6 +832,7 @@ class RoomActivity : Activity() {
         message()
         content = ui.column()
         outer.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
+        outer.addView(PlaylistSaveProgressView(this, ui))
         restorePlaylistReplica?.let { replica ->
             content.addView(ui.button("Restore playlist access") { restoreAccess(PhoneLibrary.get(this, replica)) })
             content.addView(ui.button("Back to playlist") { finish() })
@@ -841,7 +842,6 @@ class RoomActivity : Activity() {
             connect()
             return
         }
-        outer.addView(PlaylistSaveProgressView(this, ui))
         if (screen != Screen.PLAYER) {
             val bar = NowPlayingBar(this, ui, { openSection(Screen.PLAYER) }) { sendTransport(it) }
             playingBar = bar
