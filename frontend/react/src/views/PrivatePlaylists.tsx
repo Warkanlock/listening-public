@@ -1,3 +1,4 @@
+import { SaveOfflinePlaylist } from "../components/SaveOfflinePlaylist";
 import { useEffect, useState, type FormEvent } from "react";
 import { api, postJson, type TracksPage } from "../api";
 import { RoomIcon } from "../components/RoomIcon";
@@ -101,6 +102,7 @@ function Editor({ id, owner, close }: { id: string; owner: boolean; close: () =>
               if (owner) store.sessionSlice.selectQueue(true);
               void store.sendSession("play_available", { playlist: `private:${id}` });
             }}>Play privately</RoomAction>
+          <SaveOfflinePlaylist key={id} playlist={`private:${id}`} />
         </div>
       </header>
       <div className="private-playlist-workspace">

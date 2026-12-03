@@ -1,7 +1,8 @@
+import { SidebarFrame } from "./components/SidebarFrame";
 import { useEffect, useRef, useState } from "react";
 import { createInputController } from "@ui-sdk/react/input";
 import { Toast, ToastAction, ToastRegion, ToastTitle } from "@ui-sdk/react/toast";
-import { announceAccountChange, postJson, scrollBehavior } from "./api";
+import { announceAccountChange, currentAccount, postJson, scrollBehavior } from "./api";
 import { AppearanceProvider } from "./appearance";
 import {
   isDestinationFilter,
@@ -42,7 +43,9 @@ import { ActivityMixes } from "./views/ActivityMixes";
 import { MyDevices } from "./views/MyDevices";
 import { Insights } from "./views/Insights";
 import { Hiking } from "./views/Hiking";
-import { isTripPlanningHash, setOfflineAccount } from "./hikingStorage";
+import { getHikes, isTripPlanningHash, offlineAccount, offlineHeadingHash, prepareOfflineMix, setOfflineAccount } from "./hikingStorage";
+
+import { syncOfflineListens } from "./offlineListens";
 
 type NavItem = { view: Exclude<View, "artist">; icon: RoomIconName; label: string; access?: "host" | "named"; dock?: true };
 
@@ -72,28 +75,6 @@ const NAV_ITEMS = NAV_GROUPS.flatMap(group => group.items);
 
 function Sidebar({ named }: { named: boolean }) {
   const store = useStore();
-  const [navOpen, setNavOpen] = useState(false);
-  const sidebar = useRef<HTMLElement>(null);
-  const navButton = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (!navOpen) return;
-    const closeOutside = (event: PointerEvent) => {
-      if (event.target instanceof Node && !sidebar.current?.contains(event.target)) {
-        setNavOpen(false);
-      }
-    };
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      setNavOpen(false);
-      navButton.current?.focus({ preventScroll: true });
-    };
-    document.addEventListener("pointerdown", closeOutside);
-    document.addEventListener("keydown", closeOnEscape);
-    return () => {
-      document.removeEventListener("pointerdown", closeOutside);
-      document.removeEventListener("keydown", closeOnEscape);
-    };
-  }, [navOpen]);
   const destinations = {
     favorites: () => store.showFavorites(),
     recent: () => store.showRecentlyPlayed(),
@@ -122,32 +103,7 @@ function Sidebar({ named }: { named: boolean }) {
       </button>
     );
   }
-  return (
-    <aside ref={sidebar} className="sidebar" onBlur={event => {
-      if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setNavOpen(false);
-    }}>
-      <div className="brand" aria-label="Listening">
-        <span className="brand-mark" aria-hidden="true">
-          <i />
-          <i />
-          <i />
-          <i />
-        </span>
-        <span>
-          listening<span className="brand-dot">.</span>
-        </span>
-      </div>
-      <button ref={navButton} className="mobile-menu" type="button" aria-expanded={navOpen}
-        aria-controls="room-navigation" onClick={() => setNavOpen(!navOpen)}>
-        Menu <span><RoomIcon name={navOpen ? "close" : "menu"} /></span>
-      </button>
-      <nav id="room-navigation" className="primary-nav" aria-label="Main" data-open={navOpen}
-        onClick={() => {
-          if (navOpen) {
-            setNavOpen(false);
-            navButton.current?.focus({ preventScroll: true });
-          }
-        }}>
+  return <SidebarFrame>
         <div className="nav-core">{groups.flatMap(({ items }) => items.filter(item => item.dock).map(navLink))}</div>
         <div className="nav-overflow">
           {groups.map(({ title, items }, index) => <section className="nav-group" key={title} aria-labelledby={`nav-group-${index}`}>
@@ -163,9 +119,7 @@ function Sidebar({ named }: { named: boolean }) {
             })}
           </section>)}
         </div>
-      </nav>
-    </aside>
-  );
+  </SidebarFrame>;
 }
 
 function Topbar({
@@ -278,6 +232,7 @@ function RoomRecovery({ role }: { role: RoomRole }) {
           connecting ? "Checking the connection to your server." :
           "Check your private network connection, then try again."}
       </p>
+      {state === "unreachable" && <a className="quiet-button" href={offlineHeadingHash}>Browse saved music</a>}
       {!connecting && <button type="button" className="quiet-button"
         onClick={() => signIn ? location.reload() : pairing ? location.assign("/?pair=1") : void store.checkRoom()}>
         {signIn ? "Sign in again" : pairing ? "Pair again" : "Retry"}
@@ -291,6 +246,32 @@ function Shell({ role }: { role: RoomRole }) {
   const named = role === "owner" || role === "member";
   const [controller] = useState(createInputController);
   const mainRef = useRef<HTMLElement>(null);
+  const account = currentAccount();
+  const ready = store.roomConnection === "ready";
+  useEffect(() => syncOfflineListens(account), [account]);
+  useEffect(() => {
+    if (!ready || !account || !navigator.serviceWorker || !navigator.onLine ||
+        isTripPlanningHash(location.hash)) return;
+    const connection = (navigator as Navigator & { connection?: { saveData?: boolean; type?: string } }).connection;
+    if (connection?.saveData || connection?.type === "cellular") return;
+    const controller = new AbortController();
+    void navigator.serviceWorker.ready.then(() => {
+      if (!controller.signal.aborted) return prepareOfflineMix(account, controller.signal);
+    }).catch(() => { /* The explicit Camping download remains available. */ });
+    return () => controller.abort();
+  }, [ready, account]);
+  useEffect(() => {
+    let mounted = true;
+    async function fallback() {
+      if (offlineAccount() !== account || !account || store.sessionSlice.bufferedPlayback ||
+          (store.session?.output_selected && store.session.playing && store.sessionSlice.buffer.ready)) return;
+      const state = await getHikes(account).catch(() => null);
+      if (mounted && (!navigator.onLine || state?.active || state?.shelf?.length)) location.replace(offlineHeadingHash);
+    }
+    if (store.roomConnection === "unreachable") void fallback();
+    window.addEventListener("offline", fallback);
+    return () => { mounted = false; window.removeEventListener("offline", fallback); };
+  }, [store, store.roomConnection, account]);
   useEffect(() => {
     const openLinkedView = () => {
       if (isTripPlanningHash(location.hash)) store.setView("hiking");

@@ -33,6 +33,10 @@ CREATE TABLE IF NOT EXISTS member_play_events (
     record_key TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS member_play_events_recency ON member_play_events (room, member, kind, ts, id);
+CREATE TABLE IF NOT EXISTS member_offline_receipts (
+    room TEXT NOT NULL, member TEXT NOT NULL, receipt TEXT NOT NULL,
+    PRIMARY KEY (room, member, receipt)
+);
 CREATE TABLE IF NOT EXISTS member_playback (
     room TEXT NOT NULL,
     member TEXT NOT NULL,
@@ -157,6 +161,22 @@ class MemberProfile:
                            (*self.scope, time.time(), kind, ref, key))
         except sqlite3.Error as error:
             print(f"Member play event not recorded ({kind}): {error}", file=sys.stderr, flush=True)
+
+    def record_reported(self, events):
+        accepted, duplicates = [], []
+        with closing(self._connect()) as db, db:
+            for event in events:
+                receipt = event["listen_id"]
+                if not db.execute("INSERT OR IGNORE INTO member_offline_receipts VALUES (?, ?, ?)",
+                                  (*self.scope, receipt)).rowcount:
+                    duplicates.append(receipt)
+                    continue
+                kind = "started" if event["began"] else "completed" if event["completed"] else "skipped"
+                timestamp = event["ts"] + (0 if event["began"] else event["listened"])
+                db.execute("INSERT INTO member_play_events (room, member, ts, kind, ref, record_key) VALUES (?, ?, ?, ?, ?, ?)",
+                           (*self.scope, timestamp, kind, event["track_index"], event["record_key"]))
+                accepted.append(receipt)
+        return accepted, duplicates
 
     def stats(self, *keys):
         placeholders = ",".join("?" for _ in keys)

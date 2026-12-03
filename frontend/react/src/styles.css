@@ -3591,3 +3591,9 @@ a.room-action.connections-source, .connections-state button, .song-fallback-link
 :is(button, a, [role="menuitem"], [role="option"]) :is(.room-icon, .about-arrow) {
   scale: var(--control-icon-scale);
 }
+
+
+@media (max-width: 650px) {
+  .player.offline-player .player-buttons button:not(.player-toggle) { display: grid; }
+  .player.offline-player .player-center { min-width: 0; }
+}

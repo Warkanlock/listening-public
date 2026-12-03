@@ -66,6 +66,14 @@ In a song’s **•••** menu, **Open in room player** brings up Now Playing.
 
 ## Take music offline
 
+### Listen offline in the browser
+
+Open your room over trusted HTTPS before leaving home. Once the Library is ready, Listening can keep up to three compact tracks (24 MB total) on this browser. Data Saver and connections identified as cellular skip the automatic download. To choose the music yourself, open a room or private playlist and select **Save playlist offline**. Wait for **Saved on this device**. You can keep several playlists.
+
+Open **Saved music** from Library to browse those playlists or choose **Add audio files** for songs already on the device. Offline, open the same room address or Home Screen icon. Library, search, playlist browsing and the player read saved audio from browser storage. Removing a download removes the browser’s copy. Browsers can reclaim storage, so check **Saved music** before a trip.
+
+While Listening is open, it sends plays of downloaded room tracks back when the room is reachable. Repeated sends count once. Household members and owner-private playlists keep their own listening history. Files added from the device play locally.
+
 ### Camping mode
 
 On the web, open **Camping mode** and choose **30**, **60**, or **90 songs**. Make mixes to preview a random selection of ready library tracks, then choose **Save on this device**. Smaller libraries use the songs available. The browser saves compact copies and lets you resume an interrupted download. Open the saved trip to play its mixes without the room, or remove it from that device when you are back.

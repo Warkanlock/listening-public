@@ -1,3 +1,4 @@
+import { SaveOfflinePlaylist } from "../components/SaveOfflinePlaylist";
 import { FindCopySources } from "./Extensions";
 import { RoomDialogContent } from "../components/WindowContent";
 import { useEffect, useRef, useState } from "react";
@@ -25,6 +26,7 @@ import { isDestinationFilter, useStore, type TrackFilter } from "../store";
 import {
   DESTINATION_DESCRIPTORS,
 } from "../destinations";
+import { offlineHeadingHash } from "../hikingStorage";
 import { notify } from "../toasts";
 import { Artwork, CoverArt } from "../components/Artwork";
 import { GenreTagFilter } from "../components/GenreTagFilter";
@@ -100,6 +102,10 @@ function Hero() {
           onClick={() => void store.sendSession("play_available", { playlist: store.playlist })}>
           {selected ? "Play playlist" : "Play library"}
         </RoomAction>
+        {!selected && <a className="quiet-button room-action" href={offlineHeadingHash}>
+          <RoomIcon name="download" />Saved music
+        </a>}
+        {selected && !!ready && <SaveOfflinePlaylist key={`offline-${selected.id}`} playlist={selected.id} />}
         {selected && !store.member && selected.entries > selected.playable &&
           <RoomAction icon="search" disabled={store.browsingSlice.searchingPlaylist !== null}
             onClick={() => void store.browsingSlice.findPlaylistCopies(selected.id)}>
