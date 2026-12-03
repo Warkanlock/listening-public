@@ -18,7 +18,7 @@ import kotlin.math.min
 
 /** The room can supply AAC if the device has no decoder for an original. */
 internal class UnsupportedCardAudio(cause: Exception? = null) :
-    IOException("This phone could not decode the room's audio.", cause)
+    CardTrackProblem("This phone could not decode the room's audio.", cause)
 
 internal object Mp3Encoder {
     /** Require both an MPEG audio container and a Layer III frame (which may follow tags or padding). */
@@ -215,7 +215,7 @@ internal object Mp3Encoder {
             val seconds = totalFrames.toDouble() / flags.in_samplerate
             if (totalFrames == 0L || listOf(trackSeconds, sourceSeconds).any {
                     it > 0 && kotlin.math.abs(it - seconds) > 5.5
-                }) throw IOException("The converted song has an unexpected duration. Check the track in the room and retry.")
+                }) throw CardTrackProblem("The converted song has an unexpected duration. Check the track in the room and retry.")
             emit(lame.lame_encode_flush(flags, encoded, 0, encoded.size))
         }
 

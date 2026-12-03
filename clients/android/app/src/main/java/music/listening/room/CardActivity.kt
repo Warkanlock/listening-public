@@ -37,7 +37,15 @@ class CardActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("card", MODE_PRIVATE) }
     private val io = Executors.newSingleThreadExecutor()
     private val folders = mutableListOf<CardEntry>()
-    private var openSavedFolder = false
+    private val savedOnly get() = intent.getBooleanExtra(OPEN_SAVED_PLAYLISTS, false)
+    private var folderEntries = emptyList<CardEntry>()
+    private val cardStatus by lazy { getSharedPreferences("card_saves", MODE_PRIVATE) }
+    private val reload = Runnable { if (savedOnly && !isFinishing && !isDestroyed) showFolder() }
+    private val cardChange = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+        if (savedOnly) { list.removeCallbacks(reload); list.postDelayed(reload, 350) }
+    }
+    private fun selectedTree() = (if (savedOnly) prefs.getString("saved_browse_tree", null) ?: prefs.getString("sd_tree", null) else null)
+        ?.let(Uri::parse) ?: prefs.getString("tree", null)?.let(Uri::parse)
     private var tree: Uri? = null
     private var controller: MediaController? = null
     private var future: ListenableFuture<MediaController>? = null
@@ -99,9 +107,8 @@ class CardActivity : Activity() {
 
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
-        openSavedFolder = intent.getBooleanExtra(OPEN_SAVED_PLAYLISTS, false)
         ui.theme.applyWindow(this, ui.paper)
-        tree = prefs.getString("tree", null)?.let(Uri::parse)
+        tree = selectedTree()
         val body = ui.screen()
         heading = ui.heading("Device files", 23f).apply {
             maxLines = 2
@@ -165,14 +172,15 @@ class CardActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
-        val selected = prefs.getString("tree", null)?.let(Uri::parse)
+        val selected = selectedTree()
         if (selected != tree) {
             tree = selected
             folders.clear()
             listedFolder = null
         }
         bookmark = tree?.let { CardBookmark.load(this, it) }
-        if (!openSavedFolder && listedFolder == null && folders.isEmpty()) restoreFolder()
+        cardStatus.registerOnSharedPreferenceChangeListener(cardChange)
+        if (!savedOnly && listedFolder == null && folders.isEmpty()) restoreFolder()
         controls()
         connectController()
         showFolder()
@@ -265,6 +273,8 @@ class CardActivity : Activity() {
     }
 
     override fun onStop() {
+        cardStatus.unregisterOnSharedPreferenceChangeListener(cardChange)
+        list.removeCallbacks(reload)
         query?.cancel()
         query = null
         pendingPlay = null
@@ -318,9 +328,10 @@ class CardActivity : Activity() {
                 val player = controller
                 if (player != null) player.clearMediaItems()
                 else pendingPlay = { it.clearMediaItems() }
-                prefs.edit().putString("tree", uri.toString()).remove("resume_uri")
+                prefs.edit().putString(if (savedOnly) "saved_browse_tree" else "tree", uri.toString()).remove("resume_uri")
                     .remove("resume_title").remove("resume_position").apply()
-                if (old != null) runCatching {
+                if (old != null && contentResolver.persistedUriPermissions.none { it.uri == old && it.isWritePermission } &&
+                    listOf("tree", "saved_browse_tree", "sd_tree").none { prefs.getString(it, null) == old.toString() }) runCatching {
                     contentResolver.releasePersistableUriPermission(old, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
             }
@@ -350,7 +361,7 @@ class CardActivity : Activity() {
         query = null
         val root = tree
         val parent = folders.lastOrNull()
-        heading.text = parent?.name ?: "Device files"
+        heading.text = if (savedOnly) "Saved playlists" else parent?.name ?: "Device files"
         val back = if (parent == null) "Back to room" else "Back to parent folder"
         up.contentDescription = back
         up.tooltipText = back
@@ -373,7 +384,10 @@ class CardActivity : Activity() {
         query = signal
         io.execute {
             val result = runCatching {
-                val entries = readFolder(root, parentId, signal)
+                val children = readFolder(root, parentId, signal)
+                val entries = if (savedOnly && parentId.substringAfterLast(':').substringAfterLast('/') != CARD_PLAYLIST_FOLDER) {
+                    children.firstOrNull { it.folder && it.name == CARD_PLAYLIST_FOLDER }?.let { readFolder(root, it.id, signal) }.orEmpty()
+                } else children
                 val audio = entries.filterNot { it.folder || it.playlist }
                 val queue = audio.map {
                     val uri = DocumentsContract.buildDocumentUriUsingTree(root, it.id)
@@ -384,22 +398,18 @@ class CardActivity : Activity() {
             runOnUiThread {
                 if (query !== signal || isDestroyed) return@runOnUiThread
                 result.onSuccess { (entries, queue, indices) ->
-                    if (openSavedFolder) {
-                        openSavedFolder = false
-                        val saved = entries.firstOrNull { it.folder && it.name == CARD_PLAYLIST_FOLDER }
-                        if (saved != null) {
-                            folders.add(saved)
-                            showFolder()
-                            return@onSuccess
-                        }
-                    }
                     listedFolder = parentId
-                    songs = queue
+                    folderEntries = entries
+                    songs = if (savedOnly) emptyList() else queue
                     songIndices = indices
-                    updateList(entries)
+                    updateList(if (savedOnly) entries.filter { it.playlist } else entries)
                     completeResumeQueue()
                     controls()
-                    showStatus(if (entries.isEmpty()) "No music here yet. Add audio files or choose another folder." else "")
+                    showStatus(when {
+                        savedOnly && adapter.entries.isEmpty() -> "No playlists in this folder yet. Open a room playlist and tap Save playlist to microSD."
+                        entries.isEmpty() -> "No music here yet. Add audio files or choose another folder."
+                        else -> ""
+                    })
                 }.onFailure {
                     listedFolder = null
                     songs = emptyList()
@@ -436,7 +446,7 @@ class CardActivity : Activity() {
     private fun openPlaylist(entry: CardEntry) {
         val root = tree ?: return
         val folderId = listedFolder
-        val entries = adapter.entries
+        val entries = folderEntries
         loadingPlaylist = true
         controls()
         io.execute {
