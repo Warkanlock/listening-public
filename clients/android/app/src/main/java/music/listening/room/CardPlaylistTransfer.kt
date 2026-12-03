@@ -79,8 +79,7 @@ class CardPlaylistTransfer : Service() {
     companion object {
         internal fun pairedRoom(context: Context, replica: String, card: Uri, task: CardSaveOperation): Room {
             check(isRemovableFolder(context, card)) { "Insert your microSD card and retry." }
-            return Room.load(context, homeWifi = true, expectedReplica = replica, onCall = task::register)
-                ?: throw PairingRequired()
+            return Room.connectForCard(context, replica, task::register)
         }
 
         internal fun copy(context: Context, room: Room, card: Uri, playlist: SavedPlaylist, source: CardTrackList,
