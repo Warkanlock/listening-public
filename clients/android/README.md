@@ -6,7 +6,7 @@ Download the signed Android APK from [GitHub Releases](https://github.com/Warkan
 
 Open **Listen** for **Weekly Discovery**, **Deep Dive**, **Radio**, **Activities**, and **Moods**. **Search** finds songs, artists, and albums in the room and links to **Browse catalogs** for other sources. **Library** holds collections, listening history, and offline music.
 
-Open **Library → Downloads → Saved playlists** to play MP3 playlists from your microSD card. Offline, **Library → Playlists** opens the card list directly unless older phone-library playlists are also saved. Use **Downloads** to browse device files and open songs kept on the phone, even in airplane mode. For transfers and recent copies on the server, choose **Room download requests**. To build an offline trip, open **Library → Camping mode**, pick a song count, and save the mixes to your selected music folder over Wi-Fi.
+Open **Library → On this phone → Saved playlists** to see your playlists from music folders and app storage. Listening checks previously used microSD save folders too. A completed playlist shows **Saved** when all its MP3s are available. **Downloads → Saved playlists** and, offline, **Library → Playlists** open the same list. Use **Downloads** to browse device files and open songs kept on the phone, even in airplane mode. For transfers and recent copies on the server, choose **Room download requests**. To build an offline trip, open **Library → Camping mode**, pick a song count, and save the mixes to your selected music folder over Wi-Fi.
 
 ### Update the app
 

@@ -35,7 +35,7 @@ internal data class SavedCardSong(
 
 internal data class SavedCardPlaylist(
     val name: String, val marker: String?, val target: PlaylistSaveTarget?, val songs: List<SavedCardSong>,
-    val awaitingRoster: Boolean = false,
+    val awaitingRoster: Boolean = false, val completed: Boolean = false,
 ) {
     val ready = songs.count { it.audio != null }
     val id = target?.let { CardPlaylistTransfer.statusKey(it.replica, it.key, it.card) } ?: requireNotNull(marker)
@@ -44,6 +44,7 @@ internal data class SavedCardPlaylist(
         target == null || (awaitingRoster && songs.isNotEmpty()) -> if (ready == 1) "1 saved song" else "$ready saved songs"
         awaitingRoster && songs.isEmpty() -> if (live?.queued == true) "Queued for microSD" else "Waiting for playlist songs"
         songs.isEmpty() -> "Empty playlist"
+        completed && ready == songs.size -> if (ready == 1) "Saved · 1 song" else "Saved · $ready songs"
         else -> "$ready of ${songs.size} songs ready"
     }
 }
@@ -104,7 +105,7 @@ internal object CardPlaylistStorage {
     fun tracks(resolver: ContentResolver, tree: Uri, playlist: CardEntry, audio: Map<String, CardEntry>): List<CardEntry> =
         manifestSongs(resolver, tree, playlist, audio).orEmpty().mapNotNull { it.audio }
 
-    fun savedPlaylists(context: Context, tree: Uri, signal: CancellationSignal? = null): List<SavedCardPlaylist> {
+    fun savedPlaylists(context: Context, tree: Uri, signal: CancellationSignal? = null, replica: String? = null): List<SavedCardPlaylist> {
         val resolver = context.contentResolver
         val files = playlistEntries(resolver, tree, DocumentsContract.getTreeDocumentId(tree), signal)
         val audio = files.filter { !it.folder && !it.playlist && it.size != 0L }.associateBy { it.name }
@@ -118,6 +119,7 @@ internal object CardPlaylistStorage {
         val playlists = mutableListOf<SavedCardPlaylist>()
         for (saved in CardSavedCatalog.read(context, tree)) {
             signal?.throwIfCanceled()
+            if (replica != null && saved.target.replica != replica) continue
             val published = manifests.remove(saved.marker)
             if (saved.completed && saved.songs.isNotEmpty() && published == null) continue
             val old = published?.songs.orEmpty()
@@ -139,7 +141,7 @@ internal object CardPlaylistStorage {
                 songs.isEmpty() -> emptyList()
                 else -> old.filter { it.memberId == null && it.audio?.id !in known }
             }
-            playlists += SavedCardPlaylist(saved.name, saved.marker, saved.target, songs + retained, !saved.hasRoster)
+            playlists += SavedCardPlaylist(saved.name, saved.marker, saved.target, songs + retained, !saved.hasRoster, saved.completed)
         }
         return (playlists + manifests.values).sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
     }

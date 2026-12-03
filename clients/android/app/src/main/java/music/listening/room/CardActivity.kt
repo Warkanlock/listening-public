@@ -35,9 +35,10 @@ internal const val OPEN_SAVED_PLAYLISTS = "open_saved_playlists"
 class CardActivity : Activity() {
     internal companion object {
         fun savedPlaylist(context: android.content.Context, tree: Uri?, target: PlaylistSaveTarget? = null,
-                          marker: String? = null, songIndex: Int? = null, songId: String? = null) =
+                          marker: String? = null, songIndex: Int? = null, songId: String? = null,
+                          replica: String? = target?.replica) =
             Intent(context, CardActivity::class.java).setData(tree).putExtra(OPEN_SAVED_PLAYLISTS, true)
-                .putExtra(SavedCardBrowser.REPLICA, target?.replica).putExtra(SavedCardBrowser.KEY, target?.key)
+                .putExtra(SavedCardBrowser.REPLICA, replica).putExtra(SavedCardBrowser.KEY, target?.key)
                 .putExtra(SavedCardBrowser.MARKER, marker).putExtra(SavedCardBrowser.SONG, songIndex ?: -1)
                 .putExtra(SavedCardBrowser.MEMBER, songId)
     }
@@ -487,7 +488,7 @@ class CardActivity : Activity() {
         val signal = CancellationSignal()
         query = signal
         io.execute {
-            val result = runCatching { CardPlaylistStorage.savedPlaylists(this, root, signal) }
+            val result = runCatching { CardPlaylistStorage.savedPlaylists(this, root, signal, intent.getStringExtra(SavedCardBrowser.REPLICA)) }
             runOnUiThread {
                 if (query !== signal || isDestroyed) return@runOnUiThread
                 result.onSuccess { playlists ->

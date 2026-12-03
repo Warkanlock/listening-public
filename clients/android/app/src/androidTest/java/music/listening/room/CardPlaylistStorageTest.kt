@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.database.MatrixCursor
 import android.net.Uri
+import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
@@ -70,6 +71,72 @@ class CardPlaylistStorageTest {
         } finally {
             root.deleteRecursively()
             app.deleteSharedPreferences(test)
+        }
+    }
+
+    @Test fun onThisPhoneFindsSavedPlaylistsAcrossFoldersAndUsesTheWorkingGrant() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val replica = UUID.randomUUID().toString()
+        val root = File(app.cacheDir, replica).apply { mkdir() }
+        fun tree(path: String) = DocumentsContract.buildTreeDocumentUri("music.$replica", "Music/$path")
+        fun onDisk(path: String, name: String, marker: String) = File(root, "$path/$CARD_PLAYLIST_FOLDER").apply {
+            mkdirs()
+            File(this, "$name track.mp3").writeText("audio fixture")
+            File(this, "$name [$marker].m3u8").writeText("#EXTM3U\n#LISTENING-PLAYLIST\n$name track.mp3\n")
+        }
+        val denied = tree("Card/$CARD_PLAYLIST_FOLDER")
+        val resolver = readOnlyFolder(root, denied)
+        val context = object : ContextWrapper(app) {
+            override fun getContentResolver() = resolver
+            override fun getSharedPreferences(name: String, mode: Int) = app.getSharedPreferences("$replica-$name", mode)
+        }
+        val card = tree("Card")
+        val prefs = context.getSharedPreferences("card", Context.MODE_PRIVATE)
+        prefs.edit().putString("saved_browse_tree", denied.toString()).putString("sd_tree", card.toString())
+            .putString("tree", tree("Internal").toString()).commit()
+        val earlier = PlaylistSaveTarget(replica, "early", tree("Earlier"))
+        val foreign = PlaylistSaveTarget("other-$replica", "other", tree("OtherRoom"))
+        val beforePairing = PlaylistSaveTarget("old-$replica", "old", card)
+        try {
+            onDisk("Card", "Card", "a".repeat(20))
+            onDisk("Internal", "Camping", "b".repeat(20))
+            onDisk("Earlier", "Train", "c".repeat(20))
+            onDisk("OtherRoom", "Other room", "d".repeat(20))
+            onDisk("PriorCard", "Saved before upgrade", "e".repeat(20))
+            onDisk("HistoricExport", "Older export", "f".repeat(20))
+            onDisk("OnlyBrowsed", "Browse only", "1".repeat(20))
+            val firstCard = tree("PriorCard")
+            context.getSharedPreferences("card_saves", Context.MODE_PRIVATE).edit()
+                .putString(CardPlaylistTransfer.statusKey(replica, "old-playlist", firstCard), "1 MP3 ready on microSD.").commit()
+            val grants = listOf(ReadableMusicFolder(firstCard, false), ReadableMusicFolder(tree("HistoricExport"), true),
+                ReadableMusicFolder(tree("OnlyBrowsed"), false), ReadableMusicFolder(tree("Ejected"), true))
+            CardSavedCatalog.record(context, earlier, "Train", "c".repeat(20),
+                CardTrackList(listOf(CardMember("t", null, "Train track", ""))))
+            val trainId = CardPlaylistTransfer.statusKey(replica, "early", earlier.card)
+            CardSavedCatalog.file(context, trainId, "t", "Train track.mp3")
+            CardSavedCatalog.finish(context, trainId, true)
+            CardSavedCatalog.record(context, foreign, "Other room", "d".repeat(20), CardTrackList(emptyList()))
+            CardSavedCatalog.record(context, beforePairing, "Old pairing", "a".repeat(20),
+                CardTrackList(listOf(CardMember("p", null, "Previous private title", ""))))
+            val browser = PhoneSavedPlaylists(context, replica, { it.run() }) { _, _ -> }
+            val index = browser.readIndex(emptyList(), CancellationSignal(), grants)
+            assertEquals(listOf("Card", "Camping", "Train", "Saved before upgrade", "Older export"), index.playlists.map { it.name })
+            val entries = index.entries
+            val titles = entries.map(Entry::title)
+            assertEquals(listOf("Card", "Card track", "Camping", "Camping track", "Train", "Train track",
+                "Saved before upgrade", "Saved before upgrade track", "Older export", "Older export track"), titles)
+            assertEquals("Saved · 1 song", entries.single { it.title == "Train" }.subtitle)
+        } finally {
+            app.openOrCreateDatabase("card-playlists.sqlite3", Context.MODE_PRIVATE, null).use { db ->
+                for (target in listOf(earlier, foreign, beforePairing)) {
+                    val id = CardPlaylistTransfer.statusKey(target.replica, target.key, target.card)
+                    db.delete("songs", "playlist=?", arrayOf(id))
+                    db.delete("playlists", "id=?", arrayOf(id))
+                }
+            }
+            root.deleteRecursively()
+            app.deleteSharedPreferences("$replica-card")
+            app.deleteSharedPreferences("$replica-card_saves")
         }
     }
 
@@ -210,8 +277,10 @@ class CardPlaylistStorageTest {
         }
     }
 
-    private fun readOnlyFolder(root: File) = ContentResolver.wrap(object : ContentProvider() {
+    private fun readOnlyFolder(root: File, denied: Uri? = null) = ContentResolver.wrap(object : ContentProvider() {
         fun file(uri: Uri): File {
+            if (denied != null && DocumentsContract.getTreeDocumentId(uri) == DocumentsContract.getTreeDocumentId(denied))
+                throw SecurityException("Grant revoked")
             val id = DocumentsContract.getDocumentId(uri)
             return if (id == "Music") root else File(root, id.removePrefix("Music/"))
         }
