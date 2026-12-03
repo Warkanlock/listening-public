@@ -32,6 +32,13 @@ class CardSaveActivity : Activity() {
     private val directSave get() = intent.getBooleanExtra(DIRECT_SAVE, false)
     private val transferStatus by lazy { getSharedPreferences("card_saves", MODE_PRIVATE) }
     private var statusKey: String? = null
+    private lateinit var progress: PlaylistSaveProgressView
+    private lateinit var browse: Button
+    private var transfers = emptyList<PlaylistSaveProgress>()
+    private val transferObserver: (List<PlaylistSaveProgress>) -> Unit = {
+        transfers = it
+        renderTransferStatus()
+    }
     private var choosingFolder = false
     private val statusListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         val id = statusKey
@@ -78,6 +85,14 @@ class CardSaveActivity : Activity() {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         layout.addView(status)
+        progress = PlaylistSaveProgressView(this, ui, detailed = true)
+        layout.addView(progress)
+        browse = ui.button("Continue browsing") {
+            if (isTaskRoot) startActivity(Intent(this, RoomActivity::class.java))
+            finish()
+        }.apply { visibility = View.GONE }
+        if (directSave) layout.addView(browse)
+        else frame.addView(PlaylistSaveProgressView(this, ui))
         problem = RoomProblemView(this, ui)
         layout.addView(problem)
         find = ui.button("Connect over Wi-Fi", true) { findRoom() }.apply {
@@ -114,17 +129,22 @@ class CardSaveActivity : Activity() {
         }
         setContentView(frame)
         val folders = getSharedPreferences("card", MODE_PRIVATE)
-        tree = (if (directSave) folders.getString("sd_tree", null) else null)?.let(Uri::parse)
-            ?: folders.getString("tree", null)?.let(Uri::parse)
+        val viewingSave = directSave && intent.getBooleanExtra(VIEW_PLAYLIST_SAVE, false)
+        tree = when {
+            state?.getString("music_tree") != null -> Uri.parse(state.getString("music_tree"))
+            viewingSave -> intent.data
+            directSave -> folders.getString("sd_tree", null)?.let(Uri::parse) ?: folders.getString("tree", null)?.let(Uri::parse)
+            else -> folders.getString("tree", null)?.let(Uri::parse)
+        }
         if (directSave && selected != null) {
             format.visibility = View.GONE
             action.text = "Save to microSD"
             action.setOnClickListener { startCardTransfer(selected) }
             layout.addView(ui.button("Open Saved playlists") {
-                startActivity(Intent(this, CardActivity::class.java).putExtra(OPEN_SAVED_PLAYLISTS, true))
+                startActivity(Intent(this, CardActivity::class.java).setData(tree).putExtra(OPEN_SAVED_PLAYLISTS, true))
             })
             choosingFolder = state?.getBoolean("choosing_folder") == true
-            if (state == null) startCardTransfer(selected)
+            if (state == null && !viewingSave) startCardTransfer(selected)
             else {
                 statusKey = tree?.let { CardPlaylistTransfer.statusKey(intent.getStringExtra(PLAYLIST_REPLICA)!!, selected.key, it) }
                 status.text = "Choose a Music folder on your microSD card."
@@ -135,12 +155,22 @@ class CardSaveActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        if (directSave) PlaylistSaveTransfers.observe(transferObserver)
         transferStatus.registerOnSharedPreferenceChangeListener(statusListener)
         renderTransferStatus()
     }
 
     private fun renderTransferStatus() {
         val id = statusKey ?: return
+        val live = transfers.firstOrNull { it.id == id }
+        progress.render(live)
+        browse.visibility = if (live == null) View.GONE else View.VISIBLE
+        if (live != null) {
+            problem.clear()
+            status.visibility = View.GONE
+            action.visibility = View.GONE
+            return
+        }
         val detail = transferStatus.getString(id, null) ?: return
         if (transferStatus.getBoolean("failed/$id", false)) {
             status.visibility = View.GONE
@@ -158,6 +188,7 @@ class CardSaveActivity : Activity() {
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("music_tree", tree?.toString())
         outState.putBoolean("choosing_folder", choosingFolder)
         super.onSaveInstanceState(outState)
     }
@@ -172,13 +203,13 @@ class CardSaveActivity : Activity() {
             renderTransferStatus()
             return
         }
-        fun start(allowMetered: Boolean) {
+        fun start(allowMetered: Boolean) = startWithNotificationOffer(id) {
             transferStatus.edit().putBoolean("failed/$id", false).putBoolean("saving/$id", true).putString(id, "Starting the MP3 save…").apply()
             startForegroundService(Intent(this, CardPlaylistTransfer::class.java).setData(card)
                 .putExtra("replica", replica).putExtra("key", choice.key).putExtra("name", choice.name)
                 .putExtra("allow_metered", allowMetered))
         }
-        fun waitForNetwork() {
+        fun waitForNetwork() = startWithNotificationOffer(id) {
             CardPlaylistCatchup.schedule(this, replica, card, choice, immediate = true)
             transferStatus.edit().putBoolean("failed/$id", false)
                 .putBoolean("saving/$id", false).putString(id, "Queued. Saving will start on an unmetered connection.").apply()
@@ -194,6 +225,32 @@ class CardSaveActivity : Activity() {
                 .show()
             else -> start(allowMetered = false)
         }
+    }
+
+    private fun startWithNotificationOffer(id: String, start: () -> Unit) {
+        val settings = getSharedPreferences("card", MODE_PRIVATE)
+        val permission = android.Manifest.permission.POST_NOTIFICATIONS
+        val ask = android.os.Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED &&
+            !settings.getBoolean("asked_save_notifications", false)
+        if (ask) {
+            PlaylistSaveReport.awaitPermission(this, id)
+            settings.edit().putBoolean("asked_save_notifications", true).apply()
+        }
+        start()
+        if (ask) requestPermissions(arrayOf(permission), SAVE_NOTIFICATION_PERMISSION)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != SAVE_NOTIFICATION_PERMISSION) return
+        val choice = requestedPlaylist ?: return
+        val replica = intent.getStringExtra(PLAYLIST_REPLICA) ?: return
+        val card = tree ?: return
+        val progress = PlaylistSaveProgress(CardPlaylistTransfer.statusKey(replica, choice.key, card), choice.name,
+            target = PlaylistSaveTarget(replica, choice.key, card))
+        PlaylistSaveReport.permissionResult(this, progress,
+            grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED)
     }
 
     private fun formatLabel() = "Save format · " + CardFormat.load(this).label
@@ -503,12 +560,14 @@ class CardSaveActivity : Activity() {
     }
 
     override fun onStop() {
+        if (directSave) PlaylistSaveTransfers.remove(transferObserver)
         transferStatus.unregisterOnSharedPreferenceChangeListener(statusListener)
         operation?.cancel()
         super.onStop()
     }
 
     companion object {
+        private const val SAVE_NOTIFICATION_PERMISSION = 3217
         private const val PICK_FOLDER = 1
         private const val CONNECT_FOR_TRIP = 2
         private const val CONNECT_FOR_PLAYLIST = 3
@@ -525,11 +584,14 @@ class CardSaveActivity : Activity() {
             forPlaylist(context, room, playlist.key, playlist.name, playlist.row.optInt("entries", playlist.playable))
 
         internal fun forPlaylist(context: android.content.Context, room: Room, key: String, name: String, entries: Int) =
+            forPlaylist(context, room.replicaId, key, name, entries)
+
+        internal fun forPlaylist(context: android.content.Context, replica: String, key: String, name: String, entries: Int) =
             Intent(context, CardSaveActivity::class.java)
                 .putExtra(DIRECT_SAVE, true)
                 .putExtra(PLAYLIST_KEY, key)
                 .putExtra(PLAYLIST_NAME, name)
                 .putExtra(PLAYLIST_READY, entries)
-                .putExtra(PLAYLIST_REPLICA, room.replicaId)
+                .putExtra(PLAYLIST_REPLICA, replica)
     }
 }

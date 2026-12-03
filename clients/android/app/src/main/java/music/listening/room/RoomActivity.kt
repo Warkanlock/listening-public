@@ -840,6 +840,7 @@ class RoomActivity : Activity() {
             connect()
             return
         }
+        outer.addView(PlaylistSaveProgressView(this, ui))
         if (screen != Screen.PLAYER) {
             val bar = NowPlayingBar(this, ui, { openSection(Screen.PLAYER) }) { sendTransport(it) }
             playingBar = bar

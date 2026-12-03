@@ -47,7 +47,8 @@ internal object Mp3Encoder {
         }
     }
 
-    fun convert(source: File, target: File, track: SaveTrack, operation: CardSaveOperation) {
+    fun convert(source: File, target: File, track: SaveTrack, operation: CardSaveOperation,
+                onEncoding: ((Int) -> Unit)? = null) {
         val extractor = MediaExtractor()
         try {
             val decoder = try {
@@ -71,7 +72,7 @@ internal object Mp3Encoder {
                 throw UnsupportedCardAudio(e)
             }
             try {
-                target.outputStream().buffered().use { output -> encode(extractor, decoder, track, operation, output) }
+                target.outputStream().buffered().use { output -> encode(extractor, decoder, track, operation, output, onEncoding) }
             } catch (e: MediaCodec.CodecException) {
                 throw UnsupportedCardAudio(e)
             } finally {
@@ -83,8 +84,14 @@ internal object Mp3Encoder {
     }
 
     private fun encode(extractor: MediaExtractor, decoder: MediaCodec, track: SaveTrack,
-                       operation: CardSaveOperation, output: OutputStream) {
+                       operation: CardSaveOperation, output: OutputStream, onEncoding: ((Int) -> Unit)?) {
         val extractorTrack = extractor.sampleTrackIndex.takeIf { it >= 0 } ?: throw UnsupportedCardAudio()
+        val inputFormat = extractor.getTrackFormat(extractorTrack)
+        val sourceSeconds = if (inputFormat.containsKey(MediaFormat.KEY_DURATION))
+            inputFormat.getLong(MediaFormat.KEY_DURATION) / 1_000_000.0 else 0.0
+        val report = onEncoding?.takeIf { sourceSeconds > 0 }
+        var reported = 0
+        report?.invoke(0)
         val info = MediaCodec.BufferInfo()
         var inputDone = false
         var writer: PcmWriter? = null
@@ -114,15 +121,20 @@ internal object Mp3Encoder {
                         buffer.limit(info.offset + info.size)
                         buffer.position(info.offset)
                         pcm.write(buffer)
+                        if (report != null) {
+                            val percent = (pcm.seconds * 100 / sourceSeconds).toInt()
+                            val milestone = if (percent >= 99) 99 else percent / 5 * 5
+                            if (milestone > reported) {
+                                reported = milestone
+                                report(milestone)
+                            }
+                        }
                     }
                 } finally {
                     decoder.releaseOutputBuffer(index, false)
                 }
                 if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
             }
-            val inputFormat = extractor.getTrackFormat(extractorTrack)
-            val sourceSeconds = if (inputFormat.containsKey(MediaFormat.KEY_DURATION))
-                inputFormat.getLong(MediaFormat.KEY_DURATION) / 1_000_000.0 else 0.0
             (writer ?: throw UnsupportedCardAudio()).finish(track.seconds, sourceSeconds)
         } finally {
             writer?.close()
@@ -211,8 +223,9 @@ internal object Mp3Encoder {
             }
         }
 
+        val seconds get() = totalFrames.toDouble() / flags.in_samplerate
+
         fun finish(trackSeconds: Double, sourceSeconds: Double) {
-            val seconds = totalFrames.toDouble() / flags.in_samplerate
             if (totalFrames == 0L || listOf(trackSeconds, sourceSeconds).any {
                     it > 0 && kotlin.math.abs(it - seconds) > 5.5
                 }) throw CardTrackProblem("The converted song has an unexpected duration. Check the track in the room and retry.")

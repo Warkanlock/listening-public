@@ -108,6 +108,9 @@ class CardActivity : Activity() {
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
         ui.theme.applyWindow(this, ui.paper)
+        if (saved == null && savedOnly) intent.data?.let { card ->
+            prefs.edit().putString("saved_browse_tree", card.toString()).apply()
+        }
         tree = selectedTree()
         val body = ui.screen()
         heading = ui.heading("Device files", 23f).apply {
@@ -159,6 +162,7 @@ class CardActivity : Activity() {
             }
         }
         body.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
+        body.addView(PlaylistSaveProgressView(this, ui))
         playingBar = NowPlayingBar(this, ui, ::showNowPlaying) {
             if (!loadingPlaylist && pendingPlay == null) playOrResume()
         }
