@@ -200,12 +200,21 @@ internal class Room(val origin: String, val id: String, private val token: Strin
             if (reply.status != expected) throw IOException("The room returned HTTP ${reply.status}. Try again.")
         }
 
-        fun finishRecovery(context: Context, library: PhoneLibrary, cardOnly: Boolean = false): Room {
+        fun finishRecovery(context: Context, library: PhoneLibrary, cardOnly: Boolean = false, forPlaylist: Boolean = false): Room {
             val room = load(context, recovering = true, homeWifi = cardOnly) ?: throw IOException("Paste a fresh invitation first.")
             require(room.replicaId == library.device) { "That invitation belongs to another pairing." }
-            library.bind(room.get("/api/replica/identity").getString("collection"))
             val primary = load(context)
             val wifi = load(context, homeWifi = true)
+            if (forPlaylist && !library.needsCollectionVerification) {
+                // A streaming-only pairing has no replica permission or bound collection.
+                require(listOfNotNull(primary, wifi).any { it.replicaId == library.device && it.origin == room.origin }) {
+                    "Use the invitation from this playlist’s saved room address."
+                }
+                val verified = RoomNetwork(context, room.origin, proof = RoomProof(room.id, room.token))
+                Room(room.origin, room.id, room.token, verified, observeReachability = false).requireCatalog()
+            } else {
+                library.bind(room.get("/api/replica/identity").getString("collection"))
+            }
             if (!cardOnly) room.save(context, PREFS)
             else if (primary?.replicaId == library.device) room.save(context, PREFS, primary.origin)
             if (cardOnly) room.save(context, CARD_WIFI)

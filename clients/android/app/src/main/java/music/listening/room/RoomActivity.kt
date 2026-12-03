@@ -679,8 +679,11 @@ class RoomActivity : Activity() {
         val link = ui.field("New pairing link").apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
+        val forPlaylist = restorePlaylistReplica != null
+        val needsPermission = !forPlaylist || library.needsCollectionVerification
         val form = AlertDialog.Builder(this).setTitle("Restore room access")
             .setMessage(if (pending == null) "Paste an invitation from the same room to keep your offline songs."
+                else if (!needsPermission) "Your invitation is ready. Tap Continue to verify the room and resume the playlist save."
                 else "Allow offline sync for the new pairing in the server’s Devices settings. Leave the link blank to finish pairing.")
             .setView(link).setNegativeButton("Cancel", null)
             .setPositiveButton(if (pending == null) "Pair again" else "Continue") { _, _ ->
@@ -688,7 +691,7 @@ class RoomActivity : Activity() {
                 if (value.isNotEmpty() || pending == null) {
                     load({ Room.pair(this, value, library, homeWifi = cardOnly) }, offlineOk = true) { restoreAccess(library, cardOnly) }
                 } else {
-                    load({ Room.finishRecovery(this, library, cardOnly) }, offlineOk = true) { replacement ->
+                    load({ Room.finishRecovery(this, library, cardOnly, forPlaylist) }, offlineOk = true) { replacement ->
                         val history = CardHistory(library)
                         if (history.enabled) CardHistorySync.enqueue(history, explicit = true)
                         if (cardOnly) { finish(); return@load }

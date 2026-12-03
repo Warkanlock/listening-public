@@ -20,7 +20,7 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 class PlaylistSaveRouteTest {
-    private val replica = "playlist-replica"
+    private val replica = UUID.randomUUID().toString()
     private val deviceId = "d8400f6e-5a89-4897-b6cd-3a57c4b4c005"
     private val token = "playlist-credential"
 
@@ -51,6 +51,20 @@ class PlaylistSaveRouteTest {
             val origin = "http://127.0.0.1:${server.port}"
             val context = fixturePairing(origin)
             try {
+                val pending = context.getSharedPreferences("offline_pairing", Context.MODE_PRIVATE)
+                pending.edit().putString("origin", "http://127.0.0.1:${server.port}").putString("device", deviceId)
+                    .putString("replica", replica).putString("credential", token)
+                    .putString("card_origin", "http://original-card-marker").commit()
+                val library = PhoneLibrary.get(context, replica)
+                try {
+                    val recovered = Room.finishRecovery(context, library, forPlaylist = true)
+                    assertEquals(replica, recovered.replicaId)
+                    assertFalse(library.options.contains("collection"))
+                    assertEquals("/api/room/discover", server.takeRequest().path)
+                    assertEquals("/api/room", server.takeRequest().path)
+                } finally {
+                    PhoneLibrary.remove(context, replica)
+                }
                 val room = Room.connectForPlaylistSave(context, replica, allowMetered = true) {}
                 assertFalse(room.network.usesHomeWifi)
                 assertEquals("http://original-card-marker", room.cardOrigin)
@@ -148,7 +162,7 @@ class PlaylistSaveRouteTest {
     }
 
     private fun clearPairing(context: Context) {
-        for (name in listOf("paired_room", "paired_room_wifi")) context.getSharedPreferences(name, Context.MODE_PRIVATE)
+        for (name in listOf("paired_room", "paired_room_wifi", "offline_pairing")) context.getSharedPreferences(name, Context.MODE_PRIVATE)
             .edit().clear().commit()
     }
 }

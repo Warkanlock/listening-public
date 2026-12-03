@@ -25,6 +25,8 @@ internal class PhoneLibrary private constructor(val app: Context, val device: St
     var enabled: Boolean
         get() = options.getBoolean("enabled", false)
         set(value) { options.edit().putBoolean("enabled", value).apply() }
+    val needsCollectionVerification get() = enabled || options.contains("collection") || options.contains("card_history")
+
     var local: Boolean
         get() = enabled && options.getBoolean("local", true)
         set(value) { options.edit().putBoolean("local", value).apply() }
