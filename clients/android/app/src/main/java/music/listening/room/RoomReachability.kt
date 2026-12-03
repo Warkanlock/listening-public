@@ -33,8 +33,9 @@ internal object RoomReachability {
         if (!attached.compareAndSet(false, true)) return
         val manager = context.applicationContext.getSystemService(ConnectivityManager::class.java) ?: return
         try {
+            if (manager.activeNetwork == null) noteFailure()
             manager.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-                override fun onLost(network: Network) = noteFailure()
+                override fun onLost(network: Network) { if (manager.activeNetwork == null) noteFailure() }
                 override fun onAvailable(network: Network) {
                     // A network is not a room. The next real call decides;
                     // the presence heartbeat retries on its own cadence.
@@ -48,13 +49,13 @@ internal object RoomReachability {
     fun addListener(listener: () -> Unit) { listeners.addIfAbsent(listener) }
     fun removeListener(listener: () -> Unit) { listeners.remove(listener) }
 
-    fun noteSuccess() {
+    @Synchronized fun noteSuccess() {
         if (!offline) return
         offline = false
         listeners.forEach { it() }
     }
 
-    fun noteFailure() {
+    @Synchronized fun noteFailure() {
         if (offline) return
         offline = true
         listeners.forEach { it() }

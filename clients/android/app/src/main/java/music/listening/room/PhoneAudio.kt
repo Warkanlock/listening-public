@@ -16,12 +16,12 @@ internal class PhoneAudio(private val library: PhoneLibrary) : BaseDataSource(fa
     override fun open(dataSpec: DataSpec): Long {
         transferInitializing(dataSpec)
         val hash = dataSpec.uri.lastPathSegment ?: throw IOException("Missing song identity.")
-        val size = library.length(hash)
+        val size = library.holdOriginal(hash)
+        uri = dataSpec.uri
         if (dataSpec.position > size) throw IOException("Seek outside this song.")
         remaining = size - dataSpec.position
         if (dataSpec.length != C.LENGTH_UNSET.toLong()) remaining = minOf(remaining, dataSpec.length)
         input = library.stream(hash, dataSpec.position)
-        uri = dataSpec.uri
         transferStarted(dataSpec)
         return remaining
     }
@@ -38,6 +38,7 @@ internal class PhoneAudio(private val library: PhoneLibrary) : BaseDataSource(fa
     override fun getUri() = uri
     override fun close() {
         if (input != null) { input!!.close(); input = null; transferEnded() }
+        uri?.lastPathSegment?.let(library::releaseOriginal)
         uri = null
     }
 }

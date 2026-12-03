@@ -169,10 +169,12 @@ internal class Room(val origin: String, val id: String, private val token: Strin
                 .header("X-Listening-Output-Name", encode(Build.MODEL.take(60)).replace("+", "%20"))
             if (body != null) request.header("Origin", origin)
                 .post(body.toString().toRequestBody("application/json".toMediaType()))
+            var activeCall: Call? = null
             return try {
-                network.newCall(request.build()).also(onCall).execute().use { response ->
-                    // Any HTTP reply means the room answered (ADR 0017).
-                    RoomReachability.noteSuccess()
+                network.newCall(request.build()).also { activeCall = it; onCall(it) }.execute().use { response ->
+                    if (response.code in setOf(502, 503, 504)) RoomReachability.noteFailure()
+                    else if (response.isSuccessful && path in setOf("/api/device", "/api/session", "/api/room"))
+                        RoomReachability.noteSuccess()
                     val cookie = response.header("Set-Cookie")?.let { raw ->
                         HttpCookie.parse(raw).firstOrNull { it.name == "lr_token" }?.value
                     }
@@ -181,6 +183,7 @@ internal class Room(val origin: String, val id: String, private val token: Strin
             } catch (error: PairingRequired) {
                 throw error
             } catch (error: IOException) {
+                if (activeCall?.isCanceled() == true && error !is java.io.InterruptedIOException) throw error
                 RoomReachability.noteFailure()
                 throw RoomUnreachable(network.tailscale, error)
             }
@@ -206,8 +209,6 @@ internal class Room(val origin: String, val id: String, private val token: Strin
             val reason = runCatching { JSONObject(reply.text).getString("error") }.getOrNull()
             val failure = RoomHttpError(reply.status, reason ?: "Room returned HTTP ${reply.status}.")
             if (reply.status in setOf(502, 503, 504)) {
-                // A gateway that cannot reach the room is the room being unreachable.
-                RoomReachability.noteFailure()
                 throw RoomUnreachable(network.tailscale, failure)
             }
             throw failure
@@ -301,6 +302,20 @@ internal class Room(val origin: String, val id: String, private val token: Strin
             }
         }.distinctBy { it.optString("musicbrainz_id") }
     }
+    fun playlistMembers(playlist: String): List<JSONObject> = buildList {
+        var offset = 0
+        do {
+            val page = get("/api/tracks?playlist=${encode(playlist)}&offset=$offset&limit=100")
+            val tracks = page.getJSONArray("tracks")
+            for (i in 0 until tracks.length()) {
+                val track = tracks.getJSONObject(i)
+                add(JSONObject().put("ref", track.get("id").toString()).put("title", track.getString("title"))
+                    .put("artist", track.optString("artist")))
+            }
+            offset += tracks.length()
+        } while (tracks.length() > 0 && offset < page.getInt("total"))
+    }
+
     fun heartbeat() = request("/api/device", registration(id))
     fun reportListens(listens: JSONArray) = request("/api/replica/listens", JSONObject().put("listens", listens))
     fun radioPresence(source: String?): Boolean {

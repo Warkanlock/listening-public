@@ -55,6 +55,7 @@ internal class RoomNetwork(context: Context, origin: String, private val homeWif
     private val numeric = if (':' in host || host.matches(Regex("""[0-9.]+""")))
         runCatching { InetAddress.getByName(host) }.getOrNull() else null
     val tailscale = !homeWifi && (host.trimEnd('.').endsWith(".ts.net") || numeric?.let(::tailnetAddress) == true)
+    val usesHomeWifi get() = homeWifi
     val label get() = when {
         homeWifi -> "Home Wi-Fi · private network"
         tailscale -> "Tailscale · private network"
@@ -89,7 +90,8 @@ internal class RoomNetwork(context: Context, origin: String, private val homeWif
         if (url.host != host || url.scheme != endpoint.scheme || url.port != endpoint.port)
             throw IOException("The room returned a link to another server.")
         fun call(client: OkHttpClient, route: Route? = null): Call {
-            val transfer = url.encodedPath == "/api/replica" || url.encodedPath == "/api/replica/original" || url.queryParameter("format") != null ||
+            val transfer = url.encodedPath.startsWith("/api/replica/audio/") || url.encodedPath.startsWith("/api/audio/") ||
+                url.encodedPath == "/api/replica" || url.encodedPath == "/api/replica/original" || url.queryParameter("format") != null ||
                 url.queryParameter("save") == "1"
             // The base client's overall call timeout bounds interactive calls
             // (ADR 0017): a blackholed connection must fail in seconds, not

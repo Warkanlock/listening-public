@@ -48,7 +48,7 @@ internal class PlayerPanel(private val activity: Activity, private val ui: RoomU
                            private val saveFavorite: ((FavoriteSong, Boolean, (Boolean?) -> Unit) -> Unit)?,
                            private val positionOpened: () -> Unit = {},
                            library: () -> Unit) : FrameLayout(activity) {
-    private val idleScroll = ScrollView(activity).apply {
+    private val idleScroll = (if (ui.eInk) InkScroll(activity) else ScrollView(activity)).apply {
         overScrollMode = View.OVER_SCROLL_NEVER
         isVerticalScrollBarEnabled = !ui.eInk
         isSmoothScrollingEnabled = !ui.eInk

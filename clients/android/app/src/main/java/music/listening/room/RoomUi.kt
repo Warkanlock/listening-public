@@ -82,7 +82,7 @@ internal class RoomUi(private val context: Context) {
         trailing?.let { addView(it, LinearLayout.LayoutParams(dp(48), dp(48))) }
     }
 
-    fun scroll(body: View) = ScrollView(context).apply {
+    fun scroll(body: View) = (if (eInk) InkScroll(context) else ScrollView(context)).apply {
         if (eInk) {
             overScrollMode = View.OVER_SCROLL_NEVER
             isSmoothScrollingEnabled = false
@@ -118,7 +118,7 @@ internal class RoomUi(private val context: Context) {
     fun surface(fill: Int, stroke: Int? = rule) = GradientDrawable().apply {
         setColor(fill)
         cornerRadius = if (eInk) 0f else dp(8).toFloat()
-        if (stroke != null) setStroke(dp(1), stroke)
+        if (stroke != null) setStroke(dp(if (eInk && stroke == accent) 2 else 1), stroke)
     }
 
     fun panel(fill: Int = card) = column().apply {
@@ -328,7 +328,10 @@ internal class RoomUi(private val context: Context) {
 
     fun line() = View(context).apply { setBackgroundColor(rule); layoutParams = LinearLayout.LayoutParams(-1, dp(1)) }
 
-    fun index(items: List<Entry>, header: View? = null) = ListView(context).apply {
+    fun listView(): ListView = if (eInk) InkList(context) else ListView(context)
+
+    fun index(initial: List<Entry>, header: View? = null) = listView().apply {
+        var items = initial
         if (eInk) {
             overScrollMode = View.OVER_SCROLL_NEVER
             setFriction(ViewConfiguration.getScrollFriction() * 3)
@@ -359,7 +362,28 @@ internal class RoomUi(private val context: Context) {
                 return entry
             }
         }
+        tag = IndexUpdate { updated ->
+            val old = items
+            items = updated
+            if (old.size != updated.size || old.indices.any { (old[it].open == null) != (updated[it].open == null) }) {
+                (adapter as? BaseAdapter)?.notifyDataSetChanged()
+            } else for (child in 0 until childCount) {
+                val index = firstVisiblePosition + child - headerViewsCount
+                val entry = updated.getOrNull(index) ?: continue
+                val prior = old[index]
+                if (entry.title != prior.title || entry.subtitle != prior.subtitle || entry.detail != prior.detail ||
+                    (entry.info == null) != (prior.info == null)) {
+                    (getChildAt(child) as? IndexRow)?.bind(entry)
+                } else (getChildAt(child) as? IndexRow)?.actions(entry)
+            }
+        }
     }
+
+    fun updateIndex(list: ListView, entries: List<Entry>) {
+        (list.tag as? IndexUpdate)?.apply(entries)
+    }
+
+    private fun interface IndexUpdate { fun apply(entries: List<Entry>) }
 
     private inner class IndexRow : LinearLayout(context) {
         private val title = label("", 17f).apply {
@@ -413,6 +437,7 @@ internal class RoomUi(private val context: Context) {
             })
             addView(line())
         }
+        fun actions(item: Entry) { bound = item }
         fun bind(item: Entry) {
             bound = item
             info.visibility = if (item.info == null) View.GONE else View.VISIBLE
