@@ -27,13 +27,16 @@ internal data class PlaylistSaveProgress(
     val queued: Boolean = false,
     val target: PlaylistSaveTarget? = null,
     val trackId: String? = null,
+    val missingFromRoom: Int = 0,
 ) {
     companion object {
         const val METER_MAX = 10_000
     }
 
+    val saveable get() = total?.let { (it - missingFromRoom).coerceAtLeast(0) }
+
     val meterValue: Int get() {
-        val count = total ?: return 0
+        val count = saveable ?: return 0
         if (count <= 0) return 0
         val completed = ready.coerceIn(0, count)
         if (completed == count) return METER_MAX
@@ -52,7 +55,7 @@ internal data class PlaylistSaveProgress(
     val status: String get() = when {
         queued -> "Queued for microSD"
         total == null -> "Checking the playlist…"
-        else -> "$ready of $total MP3s ready"
+        else -> "$ready MP3s verified" + if (missingFromRoom > 0) " · $missingFromRoom missing from the Room" else ""
     }
 }
 
@@ -150,7 +153,8 @@ internal class PlaylistSaveReport(
         val previous = progress
         progress = value
         PlaylistSaveTransfers.publish(task, value)
-        if (previous.queued != value.queued || previous.total != value.total || previous.ready != value.ready) {
+        if (previous.queued != value.queued || previous.total != value.total ||
+            previous.ready != value.ready || previous.missingFromRoom != value.missingFromRoom) {
             prefs.edit().putBoolean("saving/$id", true).putBoolean("failed/$id", false).putString(id, value.status).apply()
         }
         if (notify) synchronized(this) {
@@ -162,13 +166,13 @@ internal class PlaylistSaveReport(
     fun copy(room: Room, card: Uri, playlist: SavedPlaylist, source: CardTrackList): Int {
         val marker = CardSaves.playlistMarker(room.cardOrigin, playlist.key)
         val previous = CardSavedCatalog.record(context, requireNotNull(initial.target), playlist.name, marker, source)
-        update(initial.copy(total = source.total))
         CardHistory.forRoom(context, room).rememberPlaylist(marker)
         val saves = CardSaves(context.contentResolver, card, File(context.cacheDir, "card-transfers"), task)
         val ready = saves.saveMp3Playlist(room, playlist, source,
             onEncoding = { update(progress.copy(encodingPercent = it)) },
             onTrack = { update(progress.copy(track = it.title, trackId = it.id, encodingPercent = null)) },
             previousFiles = previous, onFile = { member, filename -> CardSavedCatalog.file(context, id, member, filename) },
+            onMissing = { update(progress.copy(total = source.total, missingFromRoom = it)) },
         ) { done -> update(progress.copy(ready = done, track = null, trackId = null, encodingPercent = null)) }
         CardSavedCatalog.finish(context, id, ready == source.total)
         return ready

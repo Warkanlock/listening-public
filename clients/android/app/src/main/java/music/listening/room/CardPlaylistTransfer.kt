@@ -53,7 +53,7 @@ class CardPlaylistTransfer : Service() {
                 }
                 val detail = result.getOrElse(::cardProblemDetail)
                 prefs.edit().putBoolean("saving/$id", false).putBoolean("failed/$id", result.isFailure)
-                    .putBoolean("pair/$id", result.exceptionOrNull() is PairingRequired).putString(id, detail).apply()
+                    .remove("waiting/$id").putBoolean("pair/$id", result.exceptionOrNull() is PairingRequired).putString(id, detail).apply()
                 report.complete(detail, result.isFailure)
             } finally {
                 report.finish()
@@ -146,7 +146,8 @@ class CardPlaylistCatchup(context: Context, parameters: WorkerParameters) : Work
                     prefs.edit().putString("edition/$id", source.signature).putInt("ready/$id", ready).apply()
                 }
                 val detail = CardPlaylistTransfer.completed(ready, source.total)
-                prefs.edit().putBoolean("saving/$id", false).putBoolean("failed/$id", false).putString(id, detail).apply()
+                prefs.edit().putBoolean("saving/$id", false).putBoolean("failed/$id", false)
+                    .remove("waiting/$id").putString(id, detail).apply()
                 if (changed) report.complete(detail, failed = false)
                 else if (previouslyFailed) report.clearPreviousNotice()
                 if (ready < source.total) Result.retry() else Result.success()
@@ -157,7 +158,7 @@ class CardPlaylistCatchup(context: Context, parameters: WorkerParameters) : Work
                 } else {
                     val detail = cardProblemDetail(error)
                     prefs.edit().putBoolean("saving/$id", false).putBoolean("failed/$id", true)
-                        .putBoolean("pair/$id", error is PairingRequired).putString(id, detail).apply()
+                        .remove("waiting/$id").putBoolean("pair/$id", error is PairingRequired).putString(id, detail).apply()
                     if (!previouslyFailed) report.complete(detail, failed = true)
                     if (error is PairingRequired || error is SecurityException) Result.failure() else Result.retry()
                 }

@@ -36,11 +36,11 @@ class CardActivity : Activity() {
     internal companion object {
         fun savedPlaylist(context: android.content.Context, tree: Uri?, target: PlaylistSaveTarget? = null,
                           marker: String? = null, songIndex: Int? = null, songId: String? = null,
-                          replica: String? = target?.replica) =
+                          replica: String? = target?.replica, playSaved: Boolean = false) =
             Intent(context, CardActivity::class.java).setData(tree).putExtra(OPEN_SAVED_PLAYLISTS, true)
                 .putExtra(SavedCardBrowser.REPLICA, replica).putExtra(SavedCardBrowser.KEY, target?.key)
                 .putExtra(SavedCardBrowser.MARKER, marker).putExtra(SavedCardBrowser.SONG, songIndex ?: -1)
-                .putExtra(SavedCardBrowser.MEMBER, songId)
+                .putExtra(SavedCardBrowser.MEMBER, songId).putExtra(SavedCardBrowser.PLAY, playSaved)
     }
 
     private val ui by lazy { RoomUi(this) }
@@ -54,7 +54,13 @@ class CardActivity : Activity() {
     private val cardChange = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
         if (savedOnly) { list.removeCallbacks(reload); list.postDelayed(reload, 350) }
     }
-    private fun selectedTree() = if (savedOnly) CardPlaylistStorage.savedTree(prefs) else prefs.getString("tree", null)?.let(Uri::parse)
+    private val directPlay get() = intent.getBooleanExtra(SavedCardBrowser.PLAY, false)
+    private var directPlayTree: Uri? = null
+    private fun selectedTree() = when {
+        directPlay -> directPlayTree
+        savedOnly -> CardPlaylistStorage.savedTree(prefs)
+        else -> prefs.getString("tree", null)?.let(Uri::parse)
+    }
     private var tree: Uri? = null
     private var controller: MediaController? = null
     private var future: ListenableFuture<MediaController>? = null
@@ -122,7 +128,8 @@ class CardActivity : Activity() {
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
         ui.theme.applyWindow(this, ui.paper)
-        if (saved == null && savedOnly) intent.data?.let { card ->
+        directPlayTree = saved?.getString("direct_play_tree")?.let(Uri::parse) ?: intent.data
+        if (saved == null && savedOnly && !directPlay) intent.data?.let { card ->
             prefs.edit().putString("saved_browse_tree", card.toString()).apply()
         }
         tree = selectedTree()
@@ -315,6 +322,7 @@ class CardActivity : Activity() {
 
     override fun onSaveInstanceState(out: Bundle) {
         super.onSaveInstanceState(out)
+        if (directPlay) out.putString("direct_play_tree", directPlayTree?.toString())
         savedBrowser?.remember(out)
     }
 
@@ -371,6 +379,7 @@ class CardActivity : Activity() {
             contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             val old = tree
             tree = uri
+            if (directPlay) directPlayTree = uri
             folders.clear()
             if (old != uri) {
                 savedBrowser?.changeFolder()
@@ -488,7 +497,10 @@ class CardActivity : Activity() {
         val signal = CancellationSignal()
         query = signal
         io.execute {
-            val result = runCatching { CardPlaylistStorage.savedPlaylists(this, root, signal, intent.getStringExtra(SavedCardBrowser.REPLICA)) }
+            val result = runCatching {
+                CardPlaylistStorage.savedPlaylists(this, root, signal, intent.getStringExtra(SavedCardBrowser.REPLICA),
+                    forMicroSdSave = directPlay)
+            }
             runOnUiThread {
                 if (query !== signal || isDestroyed) return@runOnUiThread
                 result.onSuccess { playlists ->
