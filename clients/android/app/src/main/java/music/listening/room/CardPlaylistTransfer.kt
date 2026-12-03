@@ -28,6 +28,7 @@ class CardPlaylistTransfer : Service() {
         val id = statusKey(replica, key, card)
         val prefs = getSharedPreferences("card_saves", MODE_PRIVATE)
         if (id in jobs) return START_REDELIVER_INTENT
+        CardSavedCatalog.request(this, PlaylistSaveTarget(replica, key, card), name)
         val task = CardSaveOperation()
         val initial = PlaylistSaveProgress(id, name, target = PlaylistSaveTarget(replica, key, card))
         val report = PlaylistSaveReport(this, task, initial, FOREGROUND_ID)
@@ -137,7 +138,7 @@ class CardPlaylistCatchup(context: Context, parameters: WorkerParameters) : Work
                 val room = CardPlaylistTransfer.pairedRoom(context, replica, card, task)
                 val playlist = SavedPlaylist(key, name, 0)
                 val source = CardSaves.trackList(room, playlist)
-                val changed = source.signature != prefs.getString("edition/$id", null)
+                val changed = source.signature != prefs.getString("edition/$id", null) || !CardSavedCatalog.hasRoster(context, id)
                 var ready = prefs.getInt("ready/$id", 0)
                 if (changed) {
                     if (!immediate) foreground()
@@ -169,6 +170,7 @@ class CardPlaylistCatchup(context: Context, parameters: WorkerParameters) : Work
     companion object {
         internal fun schedule(context: Context, replica: String, card: Uri, playlist: SavedPlaylist, immediate: Boolean = false) {
             val id = CardPlaylistTransfer.statusKey(replica, playlist.key, card)
+            if (immediate) CardSavedCatalog.request(context, PlaylistSaveTarget(replica, playlist.key, card), playlist.name)
             val manager = WorkManager.getInstance(context)
             val job = "finish-playlist/$id"
             val prefs = context.getSharedPreferences("card_saves", Context.MODE_PRIVATE)

@@ -26,6 +26,7 @@ internal data class PlaylistSaveProgress(
     val encodingPercent: Int? = null,
     val queued: Boolean = false,
     val target: PlaylistSaveTarget? = null,
+    val trackId: String? = null,
 ) {
     companion object {
         const val METER_MAX = 10_000
@@ -44,6 +45,9 @@ internal data class PlaylistSaveProgress(
         CardSaveActivity.forPlaylist(context, it.replica, it.key, name, total ?: 0)
             .setData(it.card).setAction(id).putExtra(VIEW_PLAYLIST_SAVE, true)
     }
+
+    fun savedPlaylistIntent(context: Context) =
+        CardActivity.savedPlaylist(context, target?.card, target).setAction("saved-playlist/$id")
 
     val status: String get() = when {
         queued -> "Queued for microSD"
@@ -156,13 +160,18 @@ internal class PlaylistSaveReport(
     }
 
     fun copy(room: Room, card: Uri, playlist: SavedPlaylist, source: CardTrackList): Int {
+        val marker = CardSaves.playlistMarker(room.cardOrigin, playlist.key)
+        val previous = CardSavedCatalog.record(context, requireNotNull(initial.target), playlist.name, marker, source)
         update(initial.copy(total = source.total))
-        CardHistory.forRoom(context, room).rememberPlaylist(CardSaves.playlistMarker(room.cardOrigin, playlist.key))
+        CardHistory.forRoom(context, room).rememberPlaylist(marker)
         val saves = CardSaves(context.contentResolver, card, File(context.cacheDir, "card-transfers"), task)
-        return saves.saveMp3Playlist(room, playlist, source,
+        val ready = saves.saveMp3Playlist(room, playlist, source,
             onEncoding = { update(progress.copy(encodingPercent = it)) },
-            onTrack = { update(progress.copy(track = it, encodingPercent = null)) },
-        ) { done -> update(progress.copy(ready = done, track = null, encodingPercent = null)) }
+            onTrack = { update(progress.copy(track = it.title, trackId = it.id, encodingPercent = null)) },
+            previousFiles = previous, onFile = { member, filename -> CardSavedCatalog.file(context, id, member, filename) },
+        ) { done -> update(progress.copy(ready = done, track = null, trackId = null, encodingPercent = null)) }
+        CardSavedCatalog.finish(context, id, ready == source.total)
+        return ready
     }
 
     fun complete(detail: String, failed: Boolean) {
@@ -213,8 +222,7 @@ internal class PlaylistSaveReport(
 
         private fun showResult(context: Context, save: PlaylistSaveProgress, detail: String, failed: Boolean) {
             val intent = if (failed) requireNotNull(save.detailsIntent(context))
-                else Intent(context, CardActivity::class.java).setData(save.target?.card)
-                    .putExtra(OPEN_SAVED_PLAYLISTS, true)
+                else save.savedPlaylistIntent(context)
             val icon = if (failed) android.R.drawable.stat_notify_error else android.R.drawable.stat_sys_download_done
             val notice = Notification.Builder(context, CHANNEL).setSmallIcon(icon)
                 .setContentTitle(save.name).setContentText(detail).setStyle(Notification.BigTextStyle().bigText(detail))

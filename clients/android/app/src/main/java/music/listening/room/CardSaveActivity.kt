@@ -71,8 +71,13 @@ class CardSaveActivity : Activity() {
             camping -> "Camping mode"
             else -> "Save for offline"
         }
-        frame.addView(ui.header(ui.heading(heading, 23f),
-            ui.iconButton("Back", Mark.BACK, outlined = false) { finish() }))
+        val back = if (directSave) ui.button("Back", action = ::returnFromSave)
+            else ui.iconButton("Back", Mark.BACK, outlined = false) { finish() }
+        frame.addView(ui.header(ui.heading(heading, 23f), back))
+        if (directSave && android.os.Build.VERSION.SDK_INT >= 33) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, ::returnFromSave)
+        }
         val layout = ui.column(6)
         frame.addView(ui.scroll(layout), LinearLayout.LayoutParams(-1, 0, 1f))
         val instructions = when {
@@ -87,10 +92,7 @@ class CardSaveActivity : Activity() {
         layout.addView(status)
         progress = PlaylistSaveProgressView(this, ui, detailed = true)
         layout.addView(progress)
-        browse = ui.button("Continue browsing") {
-            if (isTaskRoot) startActivity(Intent(this, RoomActivity::class.java))
-            finish()
-        }.apply { visibility = View.GONE }
+        browse = ui.button("Continue browsing", action = ::returnFromSave).apply { visibility = View.GONE }
         if (directSave) layout.addView(browse)
         else frame.addView(PlaylistSaveProgressView(this, ui))
         problem = RoomProblemView(this, ui)
@@ -141,7 +143,8 @@ class CardSaveActivity : Activity() {
             action.text = "Save to microSD"
             action.setOnClickListener { startCardTransfer(selected) }
             layout.addView(ui.button("Open Saved playlists") {
-                startActivity(Intent(this, CardActivity::class.java).setData(tree).putExtra(OPEN_SAVED_PLAYLISTS, true))
+                val target = tree?.let { PlaylistSaveTarget(requireNotNull(intent.getStringExtra(PLAYLIST_REPLICA)), selected.key, it) }
+                startActivity(CardActivity.savedPlaylist(this, tree, target))
             })
             choosingFolder = state?.getBoolean("choosing_folder") == true
             if (state == null && !viewingSave) startCardTransfer(selected)
@@ -151,6 +154,16 @@ class CardSaveActivity : Activity() {
                 renderTransferStatus()
             }
         } else if (intent.getBooleanExtra(BROWSE_PAIRED_ROOM, false)) findRoom()
+    }
+
+    private fun returnFromSave() {
+        if (isTaskRoot) startActivity(Intent(this, RoomActivity::class.java))
+        finish()
+    }
+
+    @Deprecated("Used by Android 12 and earlier")
+    override fun onBackPressed() {
+        if (directSave) returnFromSave() else super.onBackPressed()
     }
 
     override fun onStart() {

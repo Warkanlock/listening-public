@@ -77,7 +77,10 @@ internal class RoomUi(private val context: Context) {
 
     fun header(title: TextView, back: View? = null, trailing: View? = null) = row(6).apply {
         minimumHeight = dp(48)
-        back?.let { addView(it, LinearLayout.LayoutParams(dp(48), dp(48))) }
+        back?.let {
+            val size = if (it is Button) LinearLayout.LayoutParams.WRAP_CONTENT else dp(48)
+            addView(it, LinearLayout.LayoutParams(size, size))
+        }
         addView(title, LinearLayout.LayoutParams(0, -2, 1f))
         trailing?.let { addView(it, LinearLayout.LayoutParams(dp(48), dp(48))) }
     }

@@ -85,7 +85,7 @@ Use a trusted HTTPS room and save the mix from the Home Screen app for offline C
 1. Download and open the Listening APK. Allow installation from your browser or Files app if prompted.
 2. Open Listening and enter your room address or invitation. You can also open music already on the device.
 
-[Download for Android](https://github.com/Warkanlock/listening-public/releases/download/v1.0.19/listening-room-1.0.19.apk) · [Android guide](clients/android/README.md)
+[Download for Android](https://github.com/Warkanlock/listening-public/releases/download/v1.0.20/listening-room-1.0.20.apk) · [Android guide](clients/android/README.md)
 
 </details>
 
