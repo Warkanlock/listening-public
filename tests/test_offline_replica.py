@@ -159,6 +159,18 @@ class ReplicaListensTests(ServerFixture, unittest.TestCase):
         server.catalog.reload()
         server.catalog.refresh()
 
+    def test_browser_receipts_respect_the_paired_device_offline_allowance(self):
+        cookie = self.lan_device_cookie("browser-listens")
+        headers = {"Cookie": cookie, "Origin": self.lan_origin(), "X-Listening-Account": "paired"}
+        batch = {"listens": [{"id": "a" * 32, "phase": "started", "track": 1, "recording": "0" * 64,
+                              "started": 1700000000, "listened": 0}]}
+        route = "/api/hiking/listens"
+        self.assertEqual(self.request(self.lan_port, "POST", route, batch, headers)[0], 403)
+        self.request(self.loop_port, "POST", "/api/devices/offline", {"id": "browser-listens", "allowed": True})
+        status, _, data = self.request(self.lan_port, "POST", route, batch, headers)
+        self.assertEqual(status, 200, data)
+        self.assertEqual(json.loads(data)["unknown"], ["a" * 32 + ":start"])
+
     def test_listens_are_gated_recorded_once_and_clamped(self):
         cookie = self.lan_device_cookie("listens-phone")
         headers = {"Cookie": cookie, "Origin": self.lan_origin()}

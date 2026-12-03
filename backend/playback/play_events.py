@@ -128,13 +128,15 @@ class PlayEventsStore:
                                 "record_key, request_id, device_id, listened) "
                                 "VALUES (?, 'started', ?, ?, ?, ?, ?, NULL)",
                                 (float(event["ts"]), *shape))
+                        accepted.append(event["listen_id"])
+                        if event.get("start_only"):
+                            continue
                         connection.execute(
                             "INSERT INTO play_events (ts, kind, ref, track_index, "
                             "record_key, request_id, device_id, listened) "
                             "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                             (float(event["ts"]) + listened,
                              "completed" if event["completed"] else "skipped", *shape, listened))
-                        accepted.append(event["listen_id"])
             finally:
                 connection.close()
         except sqlite3.Error as error:

@@ -42,28 +42,34 @@ const shell = [...new Set([base, ...files.map((file) => base + file)])];
 
 const source = `const CACHE = ${JSON.stringify(cache)};
 const SHELL = ${JSON.stringify(shell)};
-self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)));
-  self.skipWaiting();
+const BASE = ${JSON.stringify(base)};
+self.addEventListener("install", event => {
+  event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting()));
 });
-self.addEventListener("activate", (event) => {
-  event.waitUntil(caches.keys().then((names) => Promise.all(names.filter((name) => name !== CACHE).map((name) => caches.delete(name)))));
-  self.clients.claim();
+self.addEventListener("activate", event => {
+  event.waitUntil(caches.keys().then(names => Promise.all(names.filter(name =>
+    name.startsWith("listening-room-shell-") && name !== CACHE).map(name => caches.delete(name)))).then(() => self.clients.claim()));
 });
-self.addEventListener("fetch", (event) => {
-  if (event.request.method !== "GET") return;
+self.addEventListener("fetch", event => {
   const url = new URL(event.request.url);
-  if (url.origin !== self.location.origin || url.pathname.startsWith("/api/") || !SHELL.includes(url.pathname)) return;
-  event.respondWith(fetch(event.request).then((response) => {
-    if (response.ok) {
-      const copy = response.clone();
-      caches.open(CACHE).then((cache) => cache.put(event.request, copy));
-    }
-    if (response.status >= 500) {
-      return caches.match(event.request).then((cached) => cached || response);
-    }
-    return response;
-  }).catch(() => caches.match(event.request)));
+  if (event.request.method !== "GET" || url.origin !== self.location.origin || !SHELL.includes(url.pathname)) return;
+  // Pairing, account links and invitations must reach the server with their original parameters.
+  if ([...url.searchParams.keys()].some(key => key !== "q")) return;
+  if (url.pathname === BASE || url.pathname === BASE + "index.html") {
+    event.respondWith((async () => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 2500);
+      const cached = () => caches.open(CACHE).then(cache => cache.match(BASE + "index.html"));
+      try {
+        const response = await fetch(event.request, { signal: controller.signal });
+        return response.status >= 500 ? (await cached()) || response : response;
+      } catch {
+        return (await cached()) || Response.error();
+      } finally { clearTimeout(timer); }
+    })());
+  } else {
+    event.respondWith(caches.open(CACHE).then(async cache => (await cache.match(url.pathname)) || fetch(event.request)));
+  }
 });
 `;
 

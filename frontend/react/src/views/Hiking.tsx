@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { accountChangedKey, api, currentAccount } from "../api";
+import { api, currentAccount } from "../api";
 import { RoomIcon } from "../components/RoomIcon";
 import { RoomConfirm } from "../components/RoomControls";
-import { verifiedRoomAccount } from "../components/RoomLogin";
 import {
-  getHikes, hikeAccountKey, offlineAccount, offlineHeadingHash, readHikeAudio, removeHike, saveHike, setOfflineAccount, tripPlanningHash,
+  getHikes, offlineHeadingHash, removeHike, saveHike, setOfflineAccount, tripPlanningHash,
   type HikePlan, type HikeTrack,
 } from "../hikingStorage";
 
@@ -114,7 +113,9 @@ export function Hiking({ ready }: { ready: boolean }) {
   async function remove(kind: "active" | "draft") {
     if (saving) return;
     try {
-      await removeHike(account, kind);
+      const expected = stored?.[kind]?.plan.id;
+      if (!expected) return;
+      await removeHike(account, kind, expected);
       setStored(await getHikes(account));
       if (kind === "draft") {
         setPreview(undefined);
@@ -216,143 +217,4 @@ export function Hiking({ ready }: { ready: boolean }) {
       {error && <p role="alert">{error}</p>}
     </div>
   </section>;
-}
-
-export function OfflineHiking() {
-  const [account] = useState(offlineAccount);
-  const [plan, setPlan] = useState<HikePlan | null>();
-  const [selection, setSelection] = useState<{ mix: number; index: number; play: boolean } | null>(null);
-  const [error, setError] = useState("");
-  const [audioReady, setAudioReady] = useState(false);
-  const element = useRef<HTMLAudioElement>(null);
-  const mix = selection && plan ? plan.mixes[selection.mix] : undefined;
-  const track = mix && selection ? mix.tracks[selection.index] : undefined;
-
-  useEffect(() => {
-    let valid = true;
-    let request: AbortController | undefined;
-
-    function invalidate() {
-      valid = false;
-      request?.abort();
-      setSelection(null);
-      setPlan(null);
-    }
-
-    const changed = (event: StorageEvent) => {
-      if (event.key === accountChangedKey || event.key === hikeAccountKey || event.key === null) invalidate();
-    };
-
-    async function open() {
-      if (!account) { invalidate(); return; }
-      if (!valid) return;
-      request?.abort();
-      const controller = new AbortController();
-      request = controller;
-      const timeout = window.setTimeout(() => controller.abort(), 6500);
-      const response = await fetch("/api/account", { cache: "no-store", signal: controller.signal })
-        .catch(() => undefined).finally(() => window.clearTimeout(timeout));
-      if (!valid || request !== controller) return;
-      if (response && response.status < 500) {
-        const remote = response.ok ? verifiedRoomAccount(await response.json().catch(() => null)) : "";
-        if (!valid || request !== controller) return;
-        if (remote !== account) {
-          if (offlineAccount() === account) setOfflineAccount("");
-          invalidate();
-          return;
-        }
-      }
-      if (offlineAccount() !== account) return;
-      const value = await getHikes(account);
-      if (valid && request === controller) setPlan(value.active?.plan ?? null);
-    }
-
-    const load = () => void open().catch(() => {
-      if (valid) {
-        setPlan(null);
-        setError("Couldn't open the saved trip on this device.");
-      }
-    });
-    load();
-    window.addEventListener("storage", changed);
-    window.addEventListener("online", load);
-    return () => {
-      valid = false;
-      request?.abort();
-      window.removeEventListener("storage", changed);
-      window.removeEventListener("online", load);
-    };
-  }, [account]);
-
-  useEffect(() => {
-    if (!plan || !track) return;
-    const audio = element.current;
-    if (!audio) return;
-    let url = "";
-    let current = true;
-    setAudioReady(false);
-    setError("");
-    void readHikeAudio(account, plan.id, track.id).then(blob => {
-      if (!current) return;
-      if (!blob) throw new Error("The device removed this song from storage. Save the trip again when connected.");
-      url = URL.createObjectURL(blob);
-      audio.src = url;
-      setAudioReady(true);
-      if ("mediaSession" in navigator && "MediaMetadata" in window) {
-        navigator.mediaSession.metadata = new MediaMetadata({ title: track.title, artist: track.artist, album: "Camping mode" });
-      }
-      if (selection?.play) void audio.play().catch(() => {});
-    }).catch(failure => {
-      if (current) setError(failure instanceof Error ? failure.message : "Couldn't load this song.");
-    });
-    return () => {
-      current = false;
-      audio.pause();
-      audio.removeAttribute("src");
-      audio.load();
-      if (url) URL.revokeObjectURL(url);
-      if ("mediaSession" in navigator) navigator.mediaSession.metadata = null;
-    };
-  }, [account, plan, track, selection?.play]);
-
-  function step(delta: number) {
-    if (!selection || !mix) return;
-    const index = selection.index + delta;
-    if (index >= 0 && index < mix.tracks.length) setSelection({ ...selection, index, play: true });
-  }
-
-  return <main className="view hike-page hike-offline">
-    <header className="listening-view-head">
-      <div>
-        <h1>Camping mode</h1>
-        <p>{plan ? summary(plan) + " saved on this device" : plan === null ? "No trip saved on this device." : "Opening saved trip…"}</p>
-      </div>
-      <a className="quiet-button icon-control" href={tripPlanningHash} title="Back to the room" aria-label="Back to the room">
-        <RoomIcon name="back" />
-      </a>
-    </header>
-    {plan && <div className="hike-player">
-      <div className="hike-length" role="group" aria-label="Choose a mix">
-        {plan.mixes.map((item, index) => <button className="quiet-button" type="button" key={index}
-          aria-pressed={selection?.mix === index} onClick={() => setSelection({ mix: index, index: 0, play: true })}>
-          {item.name}
-        </button>)}
-      </div>
-      {track && <div className="hike-now">
-        <h2>{track.title}</h2><p>{track.artist}</p>
-        <audio ref={element} controls preload="metadata" aria-label="Offline audio player" onEnded={() => step(1)} />
-        {!audioReady && !error && <p role="status">Opening song…</p>}
-        <div className="hike-actions">
-          <button className="quiet-button" type="button" onClick={() => step(-1)} disabled={!selection?.index}>Previous</button>
-          <button className="quiet-button" type="button" onClick={() => step(1)}
-            disabled={!selection || !mix || selection.index + 1 >= mix.tracks.length}>Next</button>
-        </div>
-      </div>}
-      {mix && selection && <ol className="hike-track-list">
-        {mix.tracks.map((item, index) => <li key={item.id}><button type="button" aria-current={selection.index === index ? "true" : undefined}
-          onClick={() => setSelection({ ...selection, index, play: true })}>{item.title}<span>{item.artist}</span></button></li>)}
-      </ol>}
-    </div>}
-    {error && <p role="alert">{error}</p>}
-  </main>;
 }

@@ -1489,7 +1489,7 @@ PERSONAL_ROUTES = {"/api/my/playlists", "/api/my/session", "/api/my/radio", "/ap
 EXTENSION_HEALTH = "/api/extensions/health"
 EXTENSION_HEALTH_LOCK = threading.Lock()
 EXTENSION_SELECTION_LOCK = threading.Lock()
-MEMBER_POST = {"/api/radio/presence", "/api/session", "/api/favorites", "/api/device", "/api/discovery/search", "/api/jams",
+MEMBER_POST = {"/api/hiking/listens", "/api/radio/presence", "/api/session", "/api/favorites", "/api/device", "/api/discovery/search", "/api/jams",
                EXTENSION_HEALTH} | PERSONAL_ROUTES
 OWNER_POST = {"/api/music/import-purchase", "/api/settings", "/api/sources", "/api/import-csv", "/api/import-list", "/api/import-bundle",
               "/api/process", "/api/jobs", "/api/open-source", "/api/moods", "/api/genre", "/api/devices/revoke",
@@ -2778,6 +2778,30 @@ class Handler(BaseHTTPRequestHandler):
             return self.json_response(PLAYBACK_TRAFFIC.snapshot(key))
         if path == "/api/hiking":
             parameters = parse_qs(parsed.query)
+            if "playlist" in parameters:
+                key = parameters["playlist"][0]
+                with ROOT_LOCK, REFRESH_LOCK:
+                    personal = PRIVATE_PLAYLIST.fullmatch(key)
+                    if personal:
+                        owner = self._personal_profile()
+                        try:
+                            playlist = owner.playlist(personal[1]) if owner else None
+                        except KeyError:
+                            playlist = None
+                        if not playlist:
+                            return self.error_json("Unknown playlist.", HTTPStatus.NOT_FOUND)
+                        indices = [row["id"] for row in self._private_tracks(owner, playlist) if row and row["ready"]]
+                        title = playlist["name"]
+                    elif key in catalog.playlists and (not profile or member_playlist(key)):
+                        indices = available_tracks(key)
+                        title = playlist_display_name(key)
+                    else:
+                        return self.error_json("Unknown playlist.", HTTPStatus.NOT_FOUND)
+                    collection = member_collection_identity(ROOT)
+                    tracks = [hiking.saved_track(i, catalog.records[i - 1], collection) for i in indices]
+                return self.json_response({"id": secrets.token_hex(16), "playlist": key,
+                                           "requested": len(tracks), "total": len(set(indices)),
+                                           "mixes": [{"name": title, "tracks": tracks}], "offline_origin": hiking_origin()})
             counts = parameters.get("songs", ["30"])
             if len(counts) != 1 or counts[0] not in {str(count) for count in hiking.COUNTS}:
                 return self.error_json("Choose 30, 60, or 90 songs.")
@@ -3398,6 +3422,25 @@ class Handler(BaseHTTPRequestHandler):
                 return self.error_json(str(error))
             except (RuntimeError, OSError, sqlite3.Error, subprocess.TimeoutExpired):
                 return self.error_json("Could not finish updating the catalog. Retry this import.", HTTPStatus.CONFLICT)
+        if self.path == "/api/hiking/listens":
+            if not self.headers.get("X-Listening-Account") or self._auth_tier() == "bootstrap":
+                return self.error_json("Sign in or pair before syncing playback.", HTTPStatus.FORBIDDEN)
+            if self._auth_tier() == "device" and not self.replica_allowed():
+                return
+            try:
+                with ROOT_LOCK, REFRESH_LOCK:
+                    if not (catalog.build_stamp or REFRESH.synced()):
+                        return self.error_json("The catalog is loading. Retry in a moment.", HTTPStatus.SERVICE_UNAVAILABLE)
+                    events, unknown = hiking.reported_events(body.get("listens"), catalog, member_collection_identity(ROOT),
+                                                            member_record if profile else catalog.active_record_at)
+                    history = self._personal_profile() if body.get("private_queue") is True else profile
+                    if history:
+                        accepted, duplicates = history.record_reported(events)
+                    else:
+                        accepted, duplicates = play_events.record_reported(getattr(self, "_authenticated_device", None), events)
+            except ValueError as error:
+                return self.error_json(str(error))
+            return self.json_response({"accepted": accepted, "duplicates": duplicates, "unknown": unknown})
         if self.path == "/api/replica/listens":
             if self.replica_allowed():
                 self.receive_listens(body)

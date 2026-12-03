@@ -1585,6 +1585,67 @@ def verify_hiking(browser, server, output, errors, warnings):
         assert phone.locator('audio[aria-label="Offline audio player"]').count() == 0
 
 
+
+def verify_offline_library(browser, server, output, errors, warnings):
+    with browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True) as context:
+        page = context.new_page()
+        page.goto(server.base)
+        page.get_by_role("button", name="Play library", exact=True).wait_for()
+        page.wait_for_function("!!navigator.serviceWorker.controller")
+        page.locator("button.playlist-card").filter(has_text=re.compile("evening", re.I)).first.click()
+        page.get_by_role("button", name="Save playlist offline").click()
+        page.get_by_text("Saved on this device", exact=True).wait_for(timeout=60000)
+        page.get_by_role("button", name="Back to library").click()
+        context.set_offline(True)
+        page.get_by_role("button", name="Add audio files").wait_for()
+        page.close()
+        page = context.new_page()
+        page.goto(server.base + "/?q=train")
+        page.get_by_role("heading", name="Library", exact=True).wait_for()
+        assert page.locator(".topbar, .sidebar, footer.player").count() == 3
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.get_by_role("button", name="evening", exact=False).first.click()
+        page.get_by_role("heading", name="evening", exact=True).wait_for()
+        query = page.get_by_role("searchbox")
+        query.fill("Asleep")
+        page.get_by_role("button", name="Play Asleep", exact=True).click()
+        page.wait_for_function("document.querySelector('audio')?.currentTime > 0.2")
+        page.get_by_role("button", name="Pause", exact=True).click()
+        page.get_by_role("button", name="Play", exact=True).click()
+        page.wait_for_function("document.querySelector('audio')?.currentTime > 0.5")
+        page.screenshot(path=str(output / "offline-library-mobile.png"))
+        query.fill("")
+        page.get_by_role("button", name="Play Atlas Air", exact=True).click()
+        page.wait_for_function("document.querySelector('audio')?.currentTime > 0.2")
+        page.get_by_role("button", name="Back to library").click()
+        page.locator('input[type=file]').set_input_files(str(server.log_path.parent / "music/audio/asleep.mp3"))
+        page.get_by_role("button", name="Device files", exact=False).first.click()
+        page.get_by_role("button", name="Play asleep", exact=True).click()
+        page.wait_for_function("document.querySelector('audio')?.currentTime > 0.2")
+        # Let the real server commit, then discard the first acknowledgement.
+        replies = []
+        def lose_ack(route):
+            response = route.fetch()
+            assert response.ok, response.text()
+            replies.append(response.json())
+            if len(replies) == 1:
+                route.abort("connectionfailed")
+            else:
+                route.fulfill(response=response)
+        page.route("**/api/hiking/listens", lose_ack)
+        context.set_offline(False)
+        page.wait_for_function("navigator.onLine")
+        page.get_by_role("link", name="Back to the room").wait_for()
+        for _ in range(70):
+            if len(replies) >= 2 and replies[1]["duplicates"]:
+                break
+            page.wait_for_timeout(400)
+        assert len(replies) >= 2 and len(replies[0]["accepted"]) == 4, replies
+        assert set(replies[1]["duplicates"]) == set(replies[0]["accepted"]) and not replies[1]["accepted"], replies
+        assert not replies[0]["unknown"], replies
+        page.wait_for_function("!document.querySelector('audio').paused")
+
+
 def verify_queue_buffer(browser, server, errors, warnings):
     with browser.new_context(user_agent="Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15",
                              service_workers="block", has_touch=True, is_mobile=True,
@@ -4469,6 +4530,15 @@ def run_browser(server, output):
                 item.detail = "Measured traffic, full queue count, mobile layout and view-scoped polling"
             except Exception as error:
                 item.detail = repr(error)
+            item = surface("offline-library")
+            try:
+                verify_offline_library(browser, server, output, errors, warnings)
+                item.ok = True
+                item.detail = "Cold library, saved playlist, local file playback and idempotent reconnect"
+            except Exception as error:
+                item.ok = False
+                item.detail = repr(error)
+
             item = surface("camping-mode")
             try:
                 verify_hiking(browser, server, output, errors, warnings)

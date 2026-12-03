@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { offlineAccount, setOfflineAccount } from "../hikingStorage";
-import { accountChangedKey, announceAccountChange, api, postJson, setExpectedAccount } from "../api";
+import { accountChangedKey, announceAccountChange, ApiError, api, postJson, setExpectedAccount } from "../api";
 
 export type RoomRole = "owner" | "member" | "listener" | "paired";
 type RoomAccess = { kind: "checking" } | { kind: "signed-in"; role: RoomRole; id: string; personal?: boolean } |
@@ -45,10 +45,19 @@ export function RoomLogin({ children, onUnavailable }: {
     window.addEventListener("storage", refresh);
     const timeout = offlineAccount() ? window.setTimeout(() => {
       if (onUnavailable()) controller.abort();
-    }, 6500) : undefined;
+    }, 2500) : undefined;
     api<unknown>("/api/account", { signal: controller.signal, cache: "no-store" }).then((data) => {
-      if (!controller.signal.aborted) applyAccess(roomAccess(data));
-    }).catch(() => {
+      if (!controller.signal.aborted) {
+        applyAccess(roomAccess(data));
+        const verified = verifiedRoomAccount(data);
+        if (verified) setOfflineAccount(verified);
+      }
+    }).catch(error => {
+      if (controller.signal.aborted) return;
+      if (error instanceof ApiError && [401, 403, 409].includes(error.status)) {
+        applyAccess({ kind: "sign-in", setupRequired: false });
+        return;
+      }
       if (!controller.signal.aborted && !onUnavailable()) applyAccess({ kind: "signed-in", role: "paired", id: "paired" });
     }).finally(() => window.clearTimeout(timeout));
     return () => {
@@ -72,6 +81,7 @@ export function RoomLogin({ children, onUnavailable }: {
       if (next.kind !== "signed-in" || (next.role !== "owner" && next.role !== "member"))
         throw new Error("The room did not confirm your sign-in.");
       applyAccess(next);
+      setOfflineAccount(next.id);
       announceAccountChange();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Couldn't sign in. Try again.");
