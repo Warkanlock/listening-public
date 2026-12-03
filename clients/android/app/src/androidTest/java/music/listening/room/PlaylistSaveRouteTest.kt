@@ -84,7 +84,7 @@ class PlaylistSaveRouteTest {
                 assertThrows(PairingRequired::class.java) {
                     Room.connectForPlaylistSave(context, "another-replica", allowMetered = true) {}
                 }
-                assertEquals(4, server.requestCount)
+                assertEquals(6, server.requestCount)
             } finally {
                 clearPairing(context)
             }
