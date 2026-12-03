@@ -20,7 +20,7 @@ internal const val MAX_IMPORT = 512L * 1024 * 1024
 
 /** One app-private SQLite replica per pairing. A committed original always has all its chunks. */
 internal class PhoneLibrary private constructor(val app: Context, val device: String) :
-    SQLiteOpenHelper(app, "phone-${UUID.fromString(device)}.sqlite3", null, 3) {
+    SQLiteOpenHelper(app, "phone-${UUID.fromString(device)}.sqlite3", null, 4) {
     val options = app.getSharedPreferences("offline-$device", Context.MODE_PRIVATE)
     var enabled: Boolean
         get() = options.getBoolean("enabled", false)
@@ -50,6 +50,7 @@ internal class PhoneLibrary private constructor(val app: Context, val device: St
         db.execSQL("CREATE INDEX song_ref ON songs(ref)")
         db.execSQL(LISTENS_SCHEMA)
         createOfflineTables(db)
+        CardHistory.create(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
@@ -61,6 +62,7 @@ internal class PhoneLibrary private constructor(val app: Context, val device: St
             db.execSQL(LISTENS_SCHEMA)
         }
         if (old < 3) createOfflineTables(db)
+        if (old < 4) CardHistory.create(db)
     }
 
     private fun createOfflineTables(db: SQLiteDatabase) {
@@ -77,7 +79,7 @@ internal class PhoneLibrary private constructor(val app: Context, val device: St
     private val lifecycle = java.util.concurrent.locks.ReentrantReadWriteLock()
     @Volatile private var retired = false
 
-    private fun <T> write(block: (SQLiteDatabase) -> T): T = lifecycle.read { writeTransaction(block) }
+    internal fun <T> write(block: (SQLiteDatabase) -> T): T = lifecycle.read { writeTransaction(block) }
 
     private fun retire() {
         val lock = lifecycle.writeLock()

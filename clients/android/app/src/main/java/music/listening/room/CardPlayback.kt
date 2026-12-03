@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
@@ -18,9 +19,12 @@ import androidx.media3.session.MediaSessionService
 /** The card player reads only device files and Android content URIs. */
 class CardPlayback : MediaSessionService() {
     private lateinit var session: MediaSession
+    private lateinit var events: Player.Listener
+    private val listens by lazy { CardListenRecorder(applicationContext) }
     private val handler = Handler(Looper.getMainLooper())
     private val checkpoint = object : Runnable {
         override fun run() {
+            listens.update(session.player)
             savePosition()
             if (session.player.isPlaying) handler.postDelayed(this, 5000)
         }
@@ -40,7 +44,16 @@ class CardPlayback : MediaSessionService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         session = MediaSession.Builder(this, player).setId("card-player").setSessionActivity(open).build()
         RoomPlayback.pauseCardPlayback = { player.pause() }
-        player.addListener(object : Player.Listener {
+        events = object : Player.Listener {
+            override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
+                listens.finish(reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT)
+            }
+
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_ENDED || state == Player.STATE_IDLE) listens.finish(state == Player.STATE_ENDED)
+            }
+
             override fun onPlayWhenReadyChanged(ready: Boolean, reason: Int) {
                 if (ready) RoomPlayback.yieldToOtherPlayer(this@CardPlayback)
             }
@@ -53,19 +66,23 @@ class CardPlayback : MediaSessionService() {
                     checkpoint.run()
                 }
             }
-        })
+        }
+        player.addListener(events)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
 
-    private fun savePosition() = CardBookmark.save(this, session.player)
+    private fun savePosition() = CardBookmark.save(this, session.player, listens.bookmarkId)
 
     override fun onDestroy() {
         handler.removeCallbacks(checkpoint)
         RoomPlayback.pauseCardPlayback = null
         savePosition()
-        session.player.release()
+        val player = session.player
+        player.removeListener(events)
+        listens.close()
         session.release()
+        player.release()
         super.onDestroy()
     }
 }

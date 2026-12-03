@@ -199,6 +199,9 @@ class RoomActivity : Activity() {
             else Room.load(this, homeWifi = homeWifi)
         ui.theme.applyWindow(this, ui.paper)
         show()
+        if (intent.getBooleanExtra("recover_card_listens", false)) room?.let {
+            restoreAccess(PhoneLibrary.get(this, it.replicaId), cardOnly = true)
+        }
     }
 
     override fun onStart() {
@@ -489,7 +492,7 @@ class RoomActivity : Activity() {
         val library = PhoneLibrary.get(this, target.replicaId)
         body.addView(ui.label(target.origin).apply { setTextIsSelectable(true) })
         body.addView(ui.label(target.network.label, 15f, ui.secondary))
-        if (library.options.contains("enabled")) body.addView(ui.button("Restore room access") {
+        if (library.options.contains("enabled") || library.options.contains("card_history")) body.addView(ui.button("Restore room access") {
             if (ReplicaSync.busy || ReplicaSync.importing) {
                 Toast.makeText(this, "Wait for the current transfer to finish.", Toast.LENGTH_SHORT).show()
             } else restoreAccess(library)
@@ -500,25 +503,27 @@ class RoomActivity : Activity() {
                 return@button
             }
             fun disconnect() {
+                CardHistorySync.cancel(library)
                 RoomPlayback.discardLibrary(library)
                 stopService(Intent(this, RoomPlayback::class.java))
-                Room.forget(this)
+                Room.forget(this, target.replicaId)
                 OfflineTransfers.cancel(library)
                 PhoneLibrary.remove(this, target.replicaId)
                 room = null
                 resetLibrary()
                 show()
             }
-            if (library.options.contains("collection") || library.options.contains("enabled")) {
+            if (library.options.contains("collection") || library.options.contains("enabled") ||
+                library.options.contains("card_history")) {
                 AlertDialog.Builder(this).setTitle("Remove this phone’s room copy?")
-                    .setMessage("Disconnecting erases the offline library, including imports still waiting to sync. Files you selected from the phone’s storage stay there.")
+                    .setMessage("Disconnecting erases the offline library, including imports and listens still waiting to sync. Files you selected from the phone’s storage stay there.")
                     .setNegativeButton("Keep library", null).setPositiveButton("Remove and disconnect") { _, _ -> disconnect() }.show()
             } else disconnect()
         })
     }
 
-    private fun restoreAccess(library: PhoneLibrary) {
-        val pending = Room.load(this, recovering = true)
+    private fun restoreAccess(library: PhoneLibrary, cardOnly: Boolean = false) {
+        val pending = Room.load(this, recovering = true)?.takeIf { it.replicaId == library.device }
         val link = ui.field("New pairing link").apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
@@ -529,9 +534,12 @@ class RoomActivity : Activity() {
             .setPositiveButton(if (pending == null) "Pair again" else "Continue") { _, _ ->
                 val value = link.text.toString().trim()
                 if (value.isNotEmpty() || pending == null) {
-                    load({ Room.pair(this, value, library) }, offlineOk = true) { restoreAccess(library) }
+                    load({ Room.pair(this, value, library, homeWifi = cardOnly) }, offlineOk = true) { restoreAccess(library, cardOnly) }
                 } else {
-                    load({ Room.finishRecovery(this, library) }) { replacement ->
+                    load({ Room.finishRecovery(this, library, cardOnly) }, offlineOk = true) { replacement ->
+                        val history = CardHistory(library)
+                        if (history.enabled) CardHistorySync.enqueue(history, explicit = true)
+                        if (cardOnly) { finish(); return@load }
                         stopService(Intent(this, RoomPlayback::class.java))
                         room = replacement
                         resetLibrary()
@@ -1294,7 +1302,7 @@ class RoomActivity : Activity() {
 
     private fun pairAgain() {
         val library = phone()
-        if (library != null && (library.options.contains("enabled") || library.options.contains("collection"))) {
+        if (library != null && (library.options.contains("enabled") || library.options.contains("collection") || library.options.contains("card_history"))) {
             restoreAccess(library)
             return
         }

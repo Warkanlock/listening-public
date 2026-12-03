@@ -7,7 +7,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 
 internal data class CardBookmark(val uri: Uri, val title: String, val position: Long,
-                                 val playlist: String?, val occurrence: Int) {
+                                 val playlist: String?, val occurrence: Int, val listenId: String?) {
     fun item() = MediaItem.Builder().setMediaId(uri.toString()).setUri(uri).build()
 
     companion object {
@@ -19,10 +19,11 @@ internal data class CardBookmark(val uri: Uri, val title: String, val position: 
             if (!belongsTo(uri, tree)) return null
             return CardBookmark(uri, prefs.getString("resume_title", null) ?: "Last song",
                 prefs.getLong("resume_position", 0).coerceAtLeast(0),
-                prefs.getString("resume_playlist", null), prefs.getInt("resume_occurrence", 0))
+                prefs.getString("resume_playlist", null), prefs.getInt("resume_occurrence", 0),
+                prefs.getString("resume_listen", null))
         }
 
-        fun save(context: Context, player: Player) {
+        fun save(context: Context, player: Player, listenId: String?) {
             val uri = player.currentMediaItem?.localConfiguration?.uri ?: return
             val prefs = context.getSharedPreferences("card", Context.MODE_PRIVATE)
             val tree = prefs.getString("tree", null)?.let(Uri::parse) ?: return
@@ -32,7 +33,7 @@ internal data class CardBookmark(val uri: Uri, val title: String, val position: 
             val playlist = player.currentMediaItem?.requestMetadata?.extras?.getString(PLAYLIST)
             prefs.edit().putString("resume_uri", uri.toString()).putString("resume_title", title)
                 .putString("resume_playlist", playlist).putInt("resume_occurrence", player.currentMediaItemIndex)
-                .putLong("resume_position", position).apply()
+                .putString("resume_listen", listenId).putLong("resume_position", position).apply()
         }
 
         fun documentTitle(uri: Uri) =
