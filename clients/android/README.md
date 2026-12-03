@@ -6,7 +6,7 @@ Download the signed Android APK from [GitHub Releases](https://github.com/Warkan
 
 Open **Listen** for **Weekly Discovery**, **Deep Dive**, **Radio**, **Activities**, and **Moods**. **Search** finds songs, artists, and albums in the room and links to **Browse catalogs** for other sources. **Library** holds collections, listening history, and offline music.
 
-Open **Library → Downloads** to check active transfers, review requests that need attention, or play recent downloads. To build an offline trip, open **Library → Camping mode**, pick a song count, and save the mixes to your selected music folder over Wi-Fi.
+Open **Library → Downloads** to play saved MP3 playlists, browse device files, and open songs kept on the phone, even in airplane mode. For transfers and recent copies on the server, choose **Room download requests**. To build an offline trip, open **Library → Camping mode**, pick a song count, and save the mixes to your selected music folder over Wi-Fi.
 
 ### Update the app
 
