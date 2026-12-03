@@ -27,7 +27,7 @@ import java.util.concurrent.Executors
 class RoomActivity : Activity() {
     private enum class Screen(val title: String, val icon: Mark) {
         LISTEN("Listen", Mark.ROOM), SEARCH("Search", Mark.SEARCH), LIBRARY("Library", Mark.LIBRARY),
-        PHONE("On this phone", Mark.DOWNLOAD), SONGS("Songs", Mark.LIBRARY), PLAYLISTS("Playlists", Mark.ALBUM), GENRES("Genres", Mark.BROWSE),
+        PHONE("On this phone", Mark.DOWNLOAD), SAVED_PLAYLISTS("Saved playlists", Mark.ALBUM), SONGS("Songs", Mark.LIBRARY), PLAYLISTS("Playlists", Mark.ALBUM), GENRES("Genres", Mark.BROWSE),
         DISCOVER("Deep Dive", Mark.EXPLORE), WEEKLY("Weekly Discovery", Mark.ALBUM), MOODS("Moods", Mark.EXPLORE),
         ACTIVITIES("Activities", Mark.PLAYING), CATALOGS("Browse catalogs", Mark.BROWSE),
         DOWNLOADS("Downloads", Mark.DOWNLOAD), ROOM_REQUESTS("Room download requests", Mark.DOWNLOAD),
@@ -87,7 +87,7 @@ class RoomActivity : Activity() {
     private var weeklyMix = "favorites"
     private var room: Room? = null
     private var screen = Screen.LISTEN
-    private val showingDeviceMusic get() = screen == Screen.PHONE || screen == Screen.DOWNLOADS
+    private val showingDeviceMusic get() = screen == Screen.PHONE || screen == Screen.DOWNLOADS || screen == Screen.SAVED_PLAYLISTS
     private var phonePlaylists: PhoneSavedPlaylists? = null
     private var artistPage: ArtistPage? = null
     private val sectionTrail = ArrayDeque<Location>()
@@ -238,7 +238,10 @@ class RoomActivity : Activity() {
         }
         RoomReachability.addListener(reachabilityListener)
         observedLibrary = phone()?.also { it.observe(savedListener) }
-        phonePlaylists?.start()
+        phonePlaylists?.let {
+            it.start()
+            refreshSaved?.invoke()
+        }
         handler.post(presence)
         if (room != null && (problem.visibility == View.VISIBLE || renderedOffline != RoomReachability.offline))
             show(listPosition(), pageScroll?.scrollY, searchField?.text?.toString())
@@ -296,15 +299,8 @@ class RoomActivity : Activity() {
     }
 
     private fun openSection(destination: Screen, artist: ArtistPage? = null) {
-        if (destination == Screen.PLAYLISTS && effectiveLocal()) {
-            val library = phone()
-            if (library == null || !library.enabled || library.collections().none { it.id.startsWith("playlist:") }) {
-                openSavedPlaylists()
-                return
-            }
-        }
         sectionTrail.addLast(Location(screen, artistPage, listPosition(), pageScroll?.scrollY, searchField?.text?.toString()))
-        screen = destination
+        screen = if (destination == Screen.PLAYLISTS && effectiveLocal()) Screen.SAVED_PLAYLISTS else destination
         artistPage = artist
         show()
     }
@@ -328,10 +324,9 @@ class RoomActivity : Activity() {
     private fun deviceFiles() = startActivity(Intent(this, CardActivity::class.java))
 
     private fun openSavedPlaylists() =
-        startActivity(Intent(this, CardActivity::class.java).putExtra(OPEN_SAVED_PLAYLISTS, true))
+        startActivity(CardActivity.savedPlaylist(this, tree = null, replica = room?.replicaId))
 
-    private fun savedPlaylistsEntry() = Entry("Saved playlists", "Play MP3s from your music folder or microSD",
-        destination = true, leadingMark = Mark.ALBUM, open = ::openSavedPlaylists)
+    private fun savedPlaylistsEntry(subtitle: String = "Playlists saved on this device") = shortcut(Screen.SAVED_PLAYLISTS, subtitle)
 
     private fun campingMode() {
         // A trip is planned with the room; the mixes already saved are
@@ -863,14 +858,9 @@ class RoomActivity : Activity() {
         when (screen) {
             Screen.LISTEN -> listenHome(local, listPosition)
             Screen.LIBRARY -> libraryHome(local, listPosition)
-            Screen.PHONE -> phoneHome(listPosition)
+            Screen.PHONE, Screen.DOWNLOADS, Screen.SAVED_PLAYLISTS -> phoneHome(listPosition)
             Screen.SEARCH, Screen.SONGS -> library(listPosition, searchDraft)
-            Screen.PLAYLISTS -> if (local) {
-                val library = phone()
-                val collections = library?.takeIf { it.enabled }?.collections().orEmpty()
-                val entries = listOf(savedPlaylistsEntry()) + collections.filter { it.id.startsWith("playlist:") }.map(::collectionEntry)
-                placeIndex(entries, listPosition)
-            } else playlists(target, listPosition)
+            Screen.PLAYLISTS -> if (local) phoneHome(listPosition) else playlists(target, listPosition)
             Screen.GENRES -> if (unreachable) offlineRoomState() else genres(target, listPosition)
             Screen.MOODS -> if (unreachable) offlineRoomState() else moods(target, listPosition)
             Screen.SETTINGS -> settingsIndex(target, listPosition)
@@ -894,7 +884,6 @@ class RoomActivity : Activity() {
             }
             Screen.DISCOVER -> if (unreachable) offlineRoomState() else deepDive(target, listPosition)
             Screen.WEEKLY -> if (unreachable) offlineRoomState() else weeklyDiscovery(target, scrollOffset)
-            Screen.DOWNLOADS -> phoneHome(listPosition, downloads = true)
             Screen.ROOM_REQUESTS -> if (unreachable) offlineRoomState() else roomRequests(target, scrollOffset)
             Screen.RADIO -> if (unreachable) offlineRoomState() else radio(target, listPosition, searchDraft)
             Screen.INSIGHTS -> {
@@ -1608,10 +1597,10 @@ class RoomActivity : Activity() {
     }
 
     private fun libraryHome(local: Boolean, position: Pair<Int, Int>?) {
-        val rows = buildList {
+        fun rows(saved: SavedPhoneMusic) = buildList {
             add(shortcut(Screen.DOWNLOADS, "Music saved on this phone"))
             add(Entry("Collection"))
-            add(shortcut(Screen.PHONE))
+            add(shortcut(Screen.PHONE, saved.summary()))
             // The Offline mix is the showcase of the offline Library home (ADR 0017).
             if (local && phone()?.let { it.enabled && it.mixAvailable() } == true) add(offlineMixEntry())
             add(Entry("Songs", destination = true, leadingMark = Mark.LIBRARY) { openCollection(CatalogPage()) })
@@ -1635,7 +1624,8 @@ class RoomActivity : Activity() {
                 add(Entry("Not downloaded", destination = true) { openCollection(CatalogPage("Not downloaded", filter = "missing")) })
             }
         }
-        placeIndex(rows, position)
+        val list = placeIndex(rows(SavedPhoneMusic()), position)
+        watchSavedMusic { ui.updateIndex(list, rows(it)) }
     }
 
     private fun collectionEntry(item: SavedCollection) =
@@ -1643,31 +1633,63 @@ class RoomActivity : Activity() {
             openCollection(CatalogPage(item.title, collection = item.id))
         }
 
-    private fun phoneHome(position: Pair<Int, Int>?, downloads: Boolean = false) {
+    private fun phoneHome(position: Pair<Int, Int>?) {
         val library = phone() ?: return
-        var cardRows = emptyList<Entry>()
-        fun entries() = buildList {
-            add(savedPlaylistsEntry())
-            addAll(cardRows)
-            if (library.enabled) {
+        val playlistsOnly = screen == Screen.SAVED_PLAYLISTS || screen == Screen.PLAYLISTS
+        fun entries(saved: SavedPhoneMusic) = buildList {
+            if (!playlistsOnly) add(savedPlaylistsEntry(saved.summary()))
+            val card = saved.cardRows
+            val privatePlaylists = saved.appPlaylists
+            if (card == null) add(Entry("Reading saved playlists…"))
+            else if (card.isNotEmpty()) {
+                add(Entry("Music folders"))
+                addAll(if (playlistsOnly) card.filter { it.destination } else card)
+            }
+            if (privatePlaylists.isNotEmpty()) {
+                add(Entry("App storage playlists"))
+                addAll(privatePlaylists.map(::collectionEntry))
+            }
+            if (playlistsOnly) {
+                if (card?.isEmpty() == true && saved.loaded && privatePlaylists.isEmpty())
+                    add(Entry("No saved playlists yet"))
+                add(Entry("Browse music folder", destination = true, leadingMark = Mark.FOLDER, open = ::openSavedPlaylists))
+                return@buildList
+            }
+            if (library.enabled || saved.savedSongs > 0) {
                 add(Entry("App storage"))
                 add(offlineMixEntry())
                 add(Entry("Recently played", destination = true) { openCollection(CatalogPage("Recently played", recent = true)) })
                 add(Entry("Saved songs", "In app storage", destination = true) { openCollection(CatalogPage("Saved songs", savedOnly = true)) })
-                addAll(library.collections().map(::collectionEntry))
-            } else add(Entry("Set up offline library", "Keep a separate collection in app storage", destination = true) {
-                setting = RoomSetting.OFFLINE
-                openSection(Screen.SETTING)
-            })
+                addAll(saved.collections.orEmpty().filterNot { it.id.startsWith("playlist:") }.map(::collectionEntry))
+            }
+            if (!library.enabled) {
+                val title = if (saved.savedSongs > 0 || privatePlaylists.isNotEmpty()) "Offline sync settings" else "Set up offline library"
+                add(Entry(title, destination = true) {
+                    setting = RoomSetting.OFFLINE
+                    openSection(Screen.SETTING)
+                })
+            }
             add(Entry("Device files", destination = true, open = ::deviceFiles))
-            if (downloads && !library.local) add(shortcut(Screen.ROOM_REQUESTS, "Transfers and recent copies on the server"))
+            if (screen == Screen.DOWNLOADS && !library.local) add(shortcut(Screen.ROOM_REQUESTS, "Transfers and recent copies on the server"))
         }
-        val list = placeIndex(entries(), position)
-        fun display() = ui.updateIndex(list, entries())
-        refreshSaved = ::display
-        phonePlaylists = PhoneSavedPlaylists(this, localIo) { rows ->
-            cardRows = rows
-            display()
+        val list = placeIndex(entries(SavedPhoneMusic()), position)
+        watchSavedMusic { ui.updateIndex(list, entries(it)) }
+    }
+
+    private fun watchSavedMusic(render: (SavedPhoneMusic) -> Unit) {
+        val library = phone() ?: return
+        var music = SavedPhoneMusic()
+        fun readPrivateLibrary() {
+            load({ library.collections() to library.stats().first }, executor = localIo, offlineOk = true) { (saved, count) ->
+                music = music.copy(collections = saved, savedSongs = count)
+                render(music)
+            }
+        }
+        refreshSaved = ::readPrivateLibrary
+        readPrivateLibrary()
+        phonePlaylists = PhoneSavedPlaylists(this, library.device, localIo) { rows, playlists ->
+            music = music.copy(cardRows = rows, cardPlaylists = playlists)
+            render(music)
         }.also { if (active) it.start() }
     }
 
@@ -1848,7 +1870,8 @@ class RoomActivity : Activity() {
         val target = room ?: return
         val requested = catalogPage
         val library = phone() ?: return
-        if (!library.enabled && effectiveLocal()) {
+        val privatePage = requested.savedOnly || requested.collection != null || requested.mix || requested.recent
+        if (!library.enabled && effectiveLocal() && !privatePage) {
             showEmpty("Music on this phone", "Your saved MP3 playlists are in your music folder.",
                 Entry("Browse saved MP3 playlists", open = ::openSavedPlaylists))
             return
@@ -1863,7 +1886,7 @@ class RoomActivity : Activity() {
         }
         val playlist = page.playlist?.key ?: "all"
         val (query, offset) = page.query to page.offset
-        val local = effectiveLocal() || page.savedOnly || page.collection != null || page.mix || page.recent
+        val local = effectiveLocal() || privatePage
         val searching = screen == Screen.SEARCH
         val collection = page.collection
         val roomPlaylist = page.playlist?.takeUnless { local }

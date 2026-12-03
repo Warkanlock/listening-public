@@ -59,6 +59,12 @@ internal object CardSavedCatalog {
     fun hasRoster(context: Context, id: String): Boolean =
         db(context).readableDatabase.rawQuery("SELECT 1 FROM playlists WHERE id=?", arrayOf(id)).use { it.moveToFirst() }
 
+    fun savedTrees(context: Context, replica: String): List<Uri> =
+        db(context).readableDatabase.rawQuery("SELECT DISTINCT tree FROM playlists WHERE replica=? ORDER BY tree",
+            arrayOf(replica)).use { cursor ->
+            buildList { while (cursor.moveToNext()) add(Uri.parse(cursor.getString(0))) }
+        }
+
     /** Replace one playlist's roster atomically. Previously verified names also survive an interrupted refresh. */
     fun record(context: Context, target: PlaylistSaveTarget, name: String, marker: String, source: CardTrackList): Map<String, String> {
         val id = CardPlaylistTransfer.statusKey(target.replica, target.key, target.card)

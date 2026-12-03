@@ -663,7 +663,7 @@ class RoomPlayback : MediaSessionService() {
         }
         val library = phone
         val privateControl = phoneTrack != null && op in setOf("pause", "resume", "seek", "next", "previous", "snapshot", "jump")
-        if (library?.enabled == true && (fields.has("key") || privateControl || library.local)) {
+        if (library != null && (fields.has("key") || privateControl || library.local)) {
             // A play that starts from the phone copy supersedes any
             // buffered room session still waiting to reconcile (ADR 0017).
             if (offline != null) convertBuffered(library)
