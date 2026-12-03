@@ -36,7 +36,7 @@ internal class Room(val origin: String, val id: String, private val token: Strin
         private const val RECOVERY = "offline_pairing"
 
         fun load(context: Context, recovering: Boolean = false, homeWifi: Boolean = false, observeReachability: Boolean = true,
-                 onCall: (Call) -> Unit = {}): Room? {
+                 expectedReplica: String? = null, onCall: (Call) -> Unit = {}): Room? {
             val names = when {
                 recovering -> listOf(RECOVERY)
                 homeWifi -> listOf(CARD_WIFI, PREFS)
@@ -46,10 +46,12 @@ internal class Room(val origin: String, val id: String, private val token: Strin
                 val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
                 val origin = prefs.getString("origin", null) ?: continue
                 val id = prefs.getString("device", null) ?: continue
+                val replica = prefs.getString("replica", id) ?: id
+                if (expectedReplica != null && replica != expectedReplica) continue
                 val token = prefs.getString("credential", null) ?: continue
                 val proof = if (homeWifi) RoomProof(id, token) else null
                 return Room(origin, id, token, RoomNetwork(context, origin, homeWifi, onCall, proof),
-                    prefs.getString("replica", id) ?: id, prefs.getString("card_origin", origin) ?: origin, observeReachability)
+                    replica, prefs.getString("card_origin", origin) ?: origin, observeReachability)
             }
             return null
         }

@@ -169,25 +169,35 @@ internal class SearchFeedback(private val ui: RoomUi, openCatalogs: (() -> Unit)
         }
 }
 
-internal fun RoomUi.playlistHeader(playlist: RoomPlaylist, play: () -> Unit, add: () -> Unit): View = column(8).apply {
+internal fun RoomUi.findInList(activity: Activity, placeholder: String, query: String, submit: (String) -> Unit) {
+    val style = SongDetailsStyle(this)
+    lateinit var dialog: android.app.AlertDialog
+    val form = searchBar(activity, query, placeholder, integrated = true) {
+        dialog.dismiss()
+        submit(it)
+    }
+    val body = style.column().apply { addView(form.view) }
+    dialog = style.dialog(activity, placeholder, body, compact = true)
+    dialog.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+    dialog.show()
+    form.field.requestFocus()
+    form.field.setSelection(form.field.length())
+}
+
+internal fun RoomUi.playlistInformation(activity: Activity, playlist: RoomPlaylist) {
     val number = NumberFormat.getIntegerInstance()
     val total = playlist.row.optInt("entries", playlist.playable)
-    val trackCount = "${number.format(total)} ${if (total == 1) "song" else "songs"}"
-    val counts = if (playlist.playable == total && total > 0) "$trackCount · All playable"
-        else "$trackCount · ${number.format(playlist.playable)} playable"
-    addView(label(counts, 14f, secondary))
-    if (playlist.linked) addView(label(playlist.syncLabel, 14f, secondary))
-    addView(row(6).apply {
-        addView(button("Play playlist", solid = true, action = play).apply { isEnabled = playlist.playable > 0 },
-            LinearLayout.LayoutParams(0, -2, 1f))
-        if (playlist.canAdd) {
-            addView(button("Add song", action = add), LinearLayout.LayoutParams(0, -2, 1f))
-        }
-    })
-    if (!playlist.canAdd) addView(label(when {
-        playlist.needsWritePermission -> "Reconnect Spotify in room settings to edit this playlist."
-        playlist.spotify -> "Check the Spotify link and device permissions in room settings."
-        playlist.linked -> "Edit this playlist at its source."
-        else -> "The room owner can allow this device to add songs."
-    }, 14f, secondary))
+    val count = "${number.format(total)} ${if (total == 1) "song" else "songs"}"
+    val style = SongDetailsStyle(this)
+    val body = style.column().apply {
+        addView(style.fact("Songs", "$count · ${number.format(playlist.playable)} playable"))
+        if (playlist.linked) addView(style.fact("Source", playlist.syncLabel))
+        if (!playlist.canAdd) addView(style.fact("Adding songs", when {
+            playlist.needsWritePermission -> "Reconnect Spotify in room settings to edit this playlist."
+            playlist.spotify -> "Check the Spotify link and device permissions in room settings."
+            playlist.linked -> "Edit this playlist at its source."
+            else -> "The room owner can allow this device to add songs."
+        }))
+    }
+    style.dialog(activity, "Playlist information", scroll(body)).show()
 }

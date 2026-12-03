@@ -7,7 +7,6 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.provider.DocumentsContract
-import android.provider.DocumentsContract.Document
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
@@ -27,17 +26,10 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import org.json.JSONObject
-import java.util.Locale
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 
 internal const val OPEN_SAVED_PLAYLISTS = "open_saved_playlists"
-
-private data class CardEntry(val id: String, val name: String, val folder: Boolean) {
-    val playlist get() = !folder && name.endsWith(".m3u8")
-    val title get() = if (folder) name else name.substringBeforeLast('.', name)
-        .replace(Regex("""(?: \[mp3-[a-f0-9]{64}\])? \[([a-f0-9]{20}|[a-f0-9]{64})\]( \(\d+\))?$"""), "")
-}
 
 /** A recycled local list and an independent transport that can resume before a folder scan finishes. */
 class CardActivity : Activity() {
@@ -123,11 +115,11 @@ class CardActivity : Activity() {
         folder = ui.button("Change folder") { chooseFolder() }
         body.addView(ui.row(8).apply {
             addView(folder, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(ui.button("Save for offline") {
+            addView(ui.iconButton("Save for offline", Mark.DOWNLOAD) {
                 startActivity(Intent(this@CardActivity, CardSaveActivity::class.java))
-            }, LinearLayout.LayoutParams(0, -2, 1f))
+            })
+            addView(ui.iconButton("Playlist listen sync", Mark.REFRESH) { showListenSync() })
         })
-        body.addView(ui.button("Playlist listen sync") { showListenSync() })
         status = ui.label("", 14f, ui.secondary).apply {
             visibility = View.GONE
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -420,47 +412,25 @@ class CardActivity : Activity() {
         }
     }
 
-    private fun readFolder(root: Uri, parent: String, signal: CancellationSignal): List<CardEntry> {
-        val children = DocumentsContract.buildChildDocumentsUriUsingTree(root, parent)
-        val fields = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE)
-        return requireNotNull(contentResolver.query(children, fields, null, null, null, signal)).use { cursor ->
-            buildList {
-                while (cursor.moveToNext()) {
-                    signal.throwIfCanceled()
-                    val name = cursor.getString(1) ?: continue
-                    if (name.startsWith(".")) continue
-                    val type = cursor.getString(2).orEmpty()
-                    val folder = type == Document.MIME_TYPE_DIR
-                    if (folder || name.matches(ownedPlaylist) || type.startsWith("audio/") ||
-                        name.substringAfterLast('.').lowercase(Locale.ROOT) in audioTypes) {
-                        add(CardEntry(cursor.getString(0), name, folder))
-                    }
-                }
-            }.sortedWith(compareBy<CardEntry> { !it.folder }.thenBy { !it.playlist }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
-        }
-    }
+    private fun readFolder(root: Uri, parent: String, signal: CancellationSignal) =
+        CardPlaylistStorage.entries(contentResolver, root, parent, signal)
+            .sortedWith(compareBy<CardEntry> { !it.folder }.thenBy { !it.playlist }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
 
     private fun playlistItems(root: Uri, entry: CardEntry, entries: List<CardEntry>): List<MediaItem> {
-        val marker = ownedPlaylist.matchEntire(entry.name)?.groupValues?.get(1) ?: return emptyList()
+        val marker = entry.marker ?: return emptyList()
         val device = Room.load(this, homeWifi = true)?.replicaId
         val byName = entries.filter { !it.folder && !it.playlist }.associateBy { it.name }
-        val uri = DocumentsContract.buildDocumentUriUsingTree(root, entry.id)
-        return contentResolver.openInputStream(uri)?.bufferedReader()?.use { input ->
-            if (input.readLine() != "#EXTM3U" || input.readLine() != "#LISTENING-PLAYLIST") return@use emptyList()
-            input.lineSequence().mapNotNull { filename ->
-                byName[filename]?.let { track ->
-                    val audio = DocumentsContract.buildDocumentUriUsingTree(root, track.id)
-                    MediaItem.Builder().setMediaId(audio.toString()).setUri(audio)
-                        .setRequestMetadata(MediaItem.RequestMetadata.Builder()
-                            .setExtras(Bundle().apply {
-                                putString(CardBookmark.PLAYLIST, marker)
-                                putString(CardListenRecorder.DEVICE, device)
-                                putString(CardListenRecorder.LIST_NAME, entry.title)
-                                putString(CardListenRecorder.TOKEN, CardRecording.from(marker, track.name)?.token)
-                            }).build()).build()
-                }
-            }.toList()
-        }.orEmpty()
+        return CardPlaylistStorage.tracks(contentResolver, root, entry, byName).map { track ->
+            val audio = DocumentsContract.buildDocumentUriUsingTree(root, track.id)
+            MediaItem.Builder().setMediaId(audio.toString()).setUri(audio)
+                .setRequestMetadata(MediaItem.RequestMetadata.Builder()
+                    .setExtras(Bundle().apply {
+                        putString(CardBookmark.PLAYLIST, marker)
+                        putString(CardListenRecorder.DEVICE, device)
+                        putString(CardListenRecorder.LIST_NAME, entry.title)
+                        putString(CardListenRecorder.TOKEN, CardRecording.from(marker, track.name)?.token)
+                    }).build()).build()
+        }
     }
 
     private fun openPlaylist(entry: CardEntry) {
@@ -495,7 +465,7 @@ class CardActivity : Activity() {
                 val parent = DocumentsContract.getDocumentId(saved.uri).substringBeforeLast('/')
                 val entries = readFolder(root, parent, CancellationSignal())
                 val manifest = entries.firstOrNull {
-                    ownedPlaylist.matchEntire(it.name)?.groupValues?.get(1) == marker
+                    it.marker == marker
                 }
                 manifest?.let { playlistItems(root, it, entries) }.orEmpty()
             }.getOrDefault(emptyList())
@@ -657,8 +627,4 @@ class CardActivity : Activity() {
         }
     }
 
-    private companion object {
-        val ownedPlaylist = Regex(""".+ \[([a-f0-9]{20})\]( \(\d+\))?\.m3u8""")
-        val audioTypes = setOf("flac", "mp3", "m4a", "aac", "ogg", "opus", "wav")
-    }
 }

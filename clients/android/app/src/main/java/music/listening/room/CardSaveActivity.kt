@@ -23,6 +23,11 @@ class CardSaveActivity : Activity() {
 
     private val ui by lazy { RoomUi(this) }
     private val camping get() = intent.getBooleanExtra(OPEN_CAMPING, false)
+    private val requestedPlaylist by lazy {
+        intent.getStringExtra(PLAYLIST_KEY)?.let { key ->
+            SavedPlaylist(key, requireNotNull(intent.getStringExtra(PLAYLIST_NAME)), intent.getIntExtra(PLAYLIST_READY, 0))
+        }
+    }
     private var operation: CardSaveOperation? = null
     private lateinit var status: TextView
     private lateinit var find: Button
@@ -41,12 +46,22 @@ class CardSaveActivity : Activity() {
         super.onCreate(state)
         ui.theme.applyWindow(this, ui.paper)
         val frame = ui.screen()
-        frame.addView(ui.header(ui.heading(if (camping) "Camping mode" else "Save for offline", 23f),
+        val selected = requestedPlaylist
+        playlist = selected
+        val heading = when {
+            selected != null -> "Download playlist"
+            camping -> "Camping mode"
+            else -> "Save for offline"
+        }
+        frame.addView(ui.header(ui.heading(heading, 23f),
             ui.iconButton("Back", Mark.BACK, outlined = false) { finish() }))
         val layout = ui.column(6)
         frame.addView(ui.scroll(layout), LinearLayout.LayoutParams(-1, 0, 1f))
-        val instructions = if (camping) "Choose a song count to preview mixes you can save for your trip."
-            else "Connect on home Wi-Fi to choose a playlist to save."
+        val instructions = when {
+            selected != null -> "Save ${selected.available} playable ${if (selected.available == 1) "song" else "songs"} from ${selected.name} to your Music folder over Wi-Fi."
+            camping -> "Choose a song count to preview mixes you can save for your trip."
+            else -> "Connect on home Wi-Fi to choose a playlist to save."
+        }
         status = ui.label(instructions, 15f, ui.secondary).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
@@ -56,7 +71,7 @@ class CardSaveActivity : Activity() {
         }
         invitation = ui.button("Wi-Fi address or invitation") { openPairing() }
         format = ui.button(formatLabel()) { CardFormat.choose(this) { format.text = formatLabel() } }.apply {
-            visibility = View.GONE
+            visibility = if (selected == null) View.GONE else View.VISIBLE
         }
         sizes = ui.row(6).apply {
             for (count in tripSizes) {
@@ -64,20 +79,20 @@ class CardSaveActivity : Activity() {
             }
             visibility = if (camping) View.VISIBLE else View.GONE
         }
-        action = ui.button("Save", true) {
+        action = ui.button(if (selected == null) "Save" else "Save to Music folder", true) {
             if (camping) prepareTrip() else playlist?.let(::prepare)
-        }.apply { visibility = View.GONE }
+        }.apply { visibility = if (selected == null) View.GONE else View.VISIBLE }
         list = ui.column()
         layout.addView(sizes)
         if (camping) layout.addView(list)
         layout.addView(format)
         layout.addView(action)
-        if (!camping) {
+        if (!camping && selected == null) {
             layout.addView(list)
             layout.addView(find)
         }
         layout.addView(invitation)
-        if (!camping) {
+        if (!camping && selected == null) {
             layout.addView(ui.line())
             layout.addView(ui.button("Camping mode") {
                 startActivity(Intent(this, CardSaveActivity::class.java).putExtra(OPEN_CAMPING, true))
@@ -85,16 +100,22 @@ class CardSaveActivity : Activity() {
         }
         setContentView(frame)
         tree = getSharedPreferences("card", MODE_PRIVATE).getString("tree", null)?.let(Uri::parse)
+        if (intent.getBooleanExtra(BROWSE_PAIRED_ROOM, false)) findRoom()
     }
 
     private fun formatLabel() = "Save format · " + CardFormat.load(this).label
 
     private fun paired(task: CardSaveOperation) =
-        Room.load(this, homeWifi = true, onCall = task::register) ?: throw PairingRequired()
+        Room.load(this, homeWifi = true, expectedReplica = intent.getStringExtra(PLAYLIST_REPLICA),
+            onCall = task::register) ?: throw PairingRequired()
 
     private fun openPairing() {
         val pairing = Intent(this, RoomActivity::class.java)
             .putExtra("home_wifi", true).putExtra("pair_only", true)
+        if (requestedPlaylist != null) {
+            startActivityForResult(pairing, CONNECT_FOR_PLAYLIST)
+            return
+        }
         if (camping) {
             startActivityForResult(pairing, CONNECT_FOR_TRIP)
             return
@@ -222,7 +243,7 @@ class CardSaveActivity : Activity() {
     private fun prepare(choice: SavedPlaylist) {
         if (busy) return
         playlist = choice
-        action.visibility = View.GONE
+        action.visibility = if (requestedPlaylist == null) View.GONE else View.VISIBLE
         val card = writableFolder() ?: return
         val profile = CardFormat.load(this)
         status.text = "Checking ${choice.name}…"
@@ -318,6 +339,17 @@ class CardSaveActivity : Activity() {
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
         super.onActivityResult(request, result, data)
         if (result != RESULT_OK) return
+        if (request == CONNECT_FOR_PLAYLIST) {
+            val route = Room.load(this, homeWifi = true) ?: return
+            if (route.replicaId == intent.getStringExtra(PLAYLIST_REPLICA)) {
+                status.text = "Connected. Choose Save to Music folder to continue."
+            } else {
+                // A fresh invitation can point at another room with the same playlist keys.
+                startActivity(Intent(this, CardSaveActivity::class.java).putExtra(BROWSE_PAIRED_ROOM, true))
+                finish()
+            }
+            return
+        }
         if (request == CONNECT_FOR_TRIP) {
             val preview = trip
             val room = Room.load(this, homeWifi = true)
@@ -352,10 +384,23 @@ class CardSaveActivity : Activity() {
         super.onStop()
     }
 
-    private companion object {
-        const val PICK_FOLDER = 1
-        const val CONNECT_FOR_TRIP = 2
-        val tripSizes = intArrayOf(30, 60, 90)
-        val worker = Executors.newSingleThreadExecutor()
+    companion object {
+        private const val PICK_FOLDER = 1
+        private const val CONNECT_FOR_TRIP = 2
+        private const val CONNECT_FOR_PLAYLIST = 3
+        private const val BROWSE_PAIRED_ROOM = "browse_paired_room"
+        private const val PLAYLIST_KEY = "playlist_key"
+        private const val PLAYLIST_NAME = "playlist_name"
+        private const val PLAYLIST_READY = "playlist_ready"
+        private const val PLAYLIST_REPLICA = "playlist_replica"
+        private val tripSizes = intArrayOf(30, 60, 90)
+        private val worker = Executors.newSingleThreadExecutor()
+
+        internal fun forPlaylist(context: android.content.Context, room: Room, playlist: RoomPlaylist) =
+            Intent(context, CardSaveActivity::class.java)
+                .putExtra(PLAYLIST_KEY, playlist.key)
+                .putExtra(PLAYLIST_NAME, playlist.name)
+                .putExtra(PLAYLIST_READY, playlist.playable)
+                .putExtra(PLAYLIST_REPLICA, room.replicaId)
     }
 }

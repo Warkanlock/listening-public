@@ -10,7 +10,7 @@ Open **Library → Downloads** to play saved MP3 playlists, browse device files,
 
 ### Update the app
 
-Open **Settings → App updates → Check for APK updates**. You can also check from the **Connect to a room** screen. When a newer release is available, tap **Update and install**. Listening downloads and verifies the APK, then opens Android's installation screen. Android may ask you to allow installs from Listening the first time.
+Open **Settings → App updates**. You can also check from the **Connect to a room** screen. When a newer release is available, tap **Update and install**. Listening downloads and verifies the APK, then opens Android's installation screen. Android may ask you to allow installs from Listening the first time.
 
 If your phone requires a desktop installer, open the GitHub release on your computer and install the APK using that tool. On Mudita Kompakt, use Mudita Center.
 
@@ -24,7 +24,7 @@ A magnet identifies a playlist that follows a source. The label identifies Spoti
 
 Open **Device files** and select a music folder on internal or removable storage. Choose a file or saved playlist to listen without a connection. To save room songs into a music folder, open **Device files → Save for offline** and connect to the room over Wi-Fi. The app can use a private VPN carried over Wi-Fi. If the saved hostname is unreachable, choose **Wi-Fi address or invitation** and enter the room’s local URL including its port. A paired phone verifies the room before reusing its device credential. Reopen the same playlist to resume a transfer or pick up newer tracks.
 
-**Save format → MP3** keeps existing MP3s byte-for-byte and converts other formats to 192 kbps MP3 on the phone. Tap a playlist, choose **Save to card**, and keep the save screen open until the app says it’s ready. Repeat for each playlist you want. Open **Device files → Saved playlists** to play them offline. Playlists can share the same saved track on the card.
+**Save format → MP3** keeps existing MP3s byte-for-byte and converts other formats to 192 kbps MP3 on the phone. You can also open a room playlist and tap the download arrow to export that playlist. Choose **Save to card**, and keep the save screen open until the app says it’s ready. Repeat for each playlist you want. Open **Device files → Saved playlists** to play them offline. Playlists can share the same saved track on the card.
 
 To send saved MP3 playlist listens to your room, allow offline sync for this phone in the server’s **Settings → Devices**. On the phone open **Device files → Playlist listen sync → Turn on**. This works for existing 1.0.10 playlist exports and does not download a second music library. Finished and skipped plays wait on the phone until home Wi-Fi can reach the room. Pausing keeps the current play open. Open **Playlist listen sync** to check pending plays or tap **Sync now**. For an older Camping mix or a playlist removed from the room, play it, then choose **Playlist listen sync → Link current playlist** to match it to your room. Files played directly from a folder stay local.
 
@@ -38,17 +38,17 @@ Tap the song in the playback strip to open **Now playing**. It has the cover, tr
 
 ### Use an E Ink display
 
-Listening uses **E Ink** appearance automatically on Mudita Kompakt. On another Android device, select **Settings → Appearance → Theme → E Ink**.
+Listening uses **E Ink** appearance automatically on Mudita Kompakt. On another Android device, select **Settings → Appearance → E Ink**.
 
 E Ink appearance uses text tabs, high-contrast controls, and compact grayscale artwork. Tap **Show position** when you want to seek. Browse plain lists for moods and artist credits. To blend moods, open **Listen → Moods → Mood Map**. Swipe a long list to turn one screenful, or use Page Up and Page Down on a keyboard. Tap a timed lyric to seek. The app checks visible room screens less often between interactions.
 
-Open **Settings → Extensions** to see the installed download extensions and the sources used by **Find a copy**. The format picker also offers **Extensions** so you can check the sources and return to the same request. The room owner can install extensions from the linked room page in a browser.
+Open **Settings → Extensions** to see the plugins installed in the room. Tap **Published plugins** to read the public Listening Plugins catalog from GitHub. The room owner can check compatibility in the room catalog. Open **Download engines** to see which plugins find and download copies or to run a health check. The format picker also links to **Extensions**. The room owner can open the catalog in a browser to install plugins and choose engines.
 
 ### Take a room offline
 
 1. On the server, allow the paired phone under **Settings → Devices → Allow offline sync**.
 2. In **Settings → Offline library**, choose **Selected music** to keep the weekly Offline mix plus albums and playlists you select. Choose **Full library** to copy all available originals. Existing offline libraries keep their full-library setting.
-3. Open an album or playlist and tap **Save on this phone**. Transfers run on unmetered networks and can resume after interruption. **Library → On this phone** shows how many songs in each collection are ready. Open a partial collection to play any saved song in its original order. **Remove download** releases originals unique to that selection. Other saved collections, recent songs, the current mix and phone imports retain their copies.
+3. Open an album or playlist and tap **Save on this phone**. On a playlist, this is the bookmark beside the download arrow. Transfers run on unmetered networks and can resume after interruption. **Library → On this phone** shows how many songs in each collection are ready. Open a partial collection to play any saved song in its original order. Tap the selected bookmark to see how many songs are ready. **Stop keeping offline** releases originals unique to that selection. Other saved collections, recent songs, the current mix and phone imports retain their copies.
 4. When the room becomes unreachable, the player uses available buffered and saved tracks in queue order. If a song is missing, press **Next** to reach the next available track. Reconnecting restores the room screens while the private queue keeps its position. Open **Settings → Offline library → Listen with the room** to rejoin.
 5. **Recently played** keeps playable songs after listen receipts reach the room. The player reuses complete buffered originals when the replica manifest and room permission confirm them. The weekly **Offline mix** rotates up to sixty songs.
 6. Use **Settings → Offline library → Add song from phone** for MP3, FLAC, M4A or AAC files up to 512 MiB each. The picker preserves the source file. The next sync sends the original bytes. The server verifies the audio before adding the song to its catalog. A rejected upload stays on the phone, and Settings reports the reason.
@@ -79,4 +79,4 @@ The command verifies the APK signature, writes the APK and a SHA-256 checksum to
 
 ## Move from a preview build
 
-Download the signed APK from the latest public release and install it over your 2.x preview once. Keep the preview installed during this step so Android preserves its data. Use **Check for APK updates** for later 1.x releases.
+Download the signed APK from the latest public release and install it over your 2.x preview once. Keep the preview installed during this step so Android preserves its data. Use **Settings → App updates** for later 1.x releases.
