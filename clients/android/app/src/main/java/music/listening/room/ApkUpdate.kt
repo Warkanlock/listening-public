@@ -5,7 +5,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.view.View
-import android.widget.ScrollView
 import androidx.core.content.FileProvider
 import okhttp3.Call
 import okhttp3.Callback
@@ -102,7 +101,7 @@ internal fun RoomActivity.showApkUpdate() {
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         visibility = View.GONE
     }
-    val dialog = style.dialog(this, "APK updates", ScrollView(this).apply { addView(content) })
+    val dialog = style.dialog(this, "App updates", ui.scroll(content), compact = true)
     var metadataCall: Call? = null
     var transfer: ApkTransfer? = null
     fun visible() = dialog.isShowing && !isFinishing && !isDestroyed
@@ -117,9 +116,9 @@ internal fun RoomActivity.showApkUpdate() {
     }
 
     with(ui) {
-        content.section(style.fact("Installed version", installed.ifBlank { "Unknown" }))
+        content.section(label("Installed version · ${installed.ifBlank { "Unknown" }}"), gap = 4)
         content.section(status)
-        content.section(button("Open latest release on GitHub") { openInBrowser("$RELEASES/latest") })
+        content.addView(style.link("Latest release on GitHub") { openInBrowser("$RELEASES/latest") })
         content.section(browserFallback)
     }
 
@@ -168,7 +167,7 @@ internal fun RoomActivity.showApkUpdate() {
     val request = Request.Builder().url("https://api.github.com/repos/$RELEASE_REPO/releases/latest")
         .header("Accept", "application/vnd.github+json")
         .build()
-    val unavailable = ApkUpdate.Unavailable("Couldn't check for an update. Try again or open the latest release on GitHub.")
+    val unavailable = ApkUpdate.Unavailable("Couldn't read the latest release on GitHub.")
 
     fun checkForUpdate() {
         if (!visible() || metadataCall != null) return
@@ -194,7 +193,8 @@ internal fun RoomActivity.showApkUpdate() {
         }
 
         check.enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) = render(unavailable)
+            override fun onFailure(call: Call, e: IOException) =
+                render(ApkUpdate.Unavailable("Couldn't reach GitHub. Check your internet connection and retry."))
 
             override fun onResponse(call: Call, response: Response) {
                 val result = try {

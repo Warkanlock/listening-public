@@ -31,7 +31,9 @@ internal object OfflineTransfers {
         val app = library.app
         val network = app.getSystemService(android.net.ConnectivityManager::class.java)
         val status = if (network.activeNetwork == null || network.isActiveNetworkMetered) "Waiting for Wi-Fi" else "Queued"
-        library.options.edit().putString("status", status).apply()
+        val previous = library.options.getString("status", null)
+        if (explicit || previous == null || previous == "Waiting for Wi-Fi" || status == "Waiting for Wi-Fi")
+            library.options.edit().putString("status", status).apply()
         if (explicit && Build.VERSION.SDK_INT >= 34) {
             val scheduler = app.getSystemService(JobScheduler::class.java)
             val extras = PersistableBundle().apply {
@@ -44,8 +46,14 @@ internal object OfflineTransfers {
             if (runCatching { scheduler.schedule(job) }.getOrNull() == JobScheduler.RESULT_SUCCESS) return
         }
         val request = OneTimeWorkRequestBuilder<ReplicaWorker>().setConstraints(constraints()).setInputData(data(room)).build()
-        WorkManager.getInstance(app).enqueueUniqueWork("sync-" + room.replicaId,
-            if (explicit) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP, request)
+        // A user retry should start now even when an earlier attempt is in backoff.
+        // Leave an active copy running so it can finish its current song.
+        val policy = when {
+            !explicit -> ExistingWorkPolicy.KEEP
+            ReplicaSync.busy -> ExistingWorkPolicy.APPEND_OR_REPLACE
+            else -> ExistingWorkPolicy.REPLACE
+        }
+        WorkManager.getInstance(app).enqueueUniqueWork("sync-" + room.replicaId, policy, request)
     }
 
     fun cancel(library: PhoneLibrary) {

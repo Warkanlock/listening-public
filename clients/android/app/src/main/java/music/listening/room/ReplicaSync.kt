@@ -45,6 +45,7 @@ internal object ReplicaSync {
             progress = error.message ?: "Sync interrupted. Retry when connected."
             return error is PairingRequired || error is IllegalStateException
         } finally {
+            if (stopped()) progress = "Sync interrupted. Retry when connected."
             library.options.edit().putString("status", progress).apply()
             running.set(false)
         }
@@ -161,9 +162,12 @@ internal object ReplicaSync {
         }
         if (stopped()) return
         library.pruneSelected(mix)
-        progress = (if (failed > 0) "$failed transfer(s) still need sync. $reason"
-            else "Sync complete · $count catalog entries · $copied new copies.") +
-            if (listensFailed) " Listens will retry next sync." else ""
+        val waiting = library.collections().sumOf { it.total - it.saved }
+        progress = when {
+            failed > 0 -> "$failed transfer(s) still need sync. $reason"
+            waiting > 0 -> "Some selections have no audio yet. Check the songs in the room, then sync again."
+            else -> "Sync complete · $count catalog entries · $copied new copies."
+        } + if (listensFailed) " Listens will retry next sync." else ""
     }
 
     private fun uploadListens(room: Room, library: PhoneLibrary) {

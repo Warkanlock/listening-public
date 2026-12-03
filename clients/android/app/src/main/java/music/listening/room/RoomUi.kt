@@ -339,7 +339,7 @@ internal class RoomUi(private val context: Context) {
         divider = null
         itemsCanFocus = true
         if (header != null) addHeaderView(header, null, false)
-        adapter = object : BaseAdapter() {
+        val entriesAdapter = object : BaseAdapter() {
             override fun getCount() = items.size
             override fun getItem(position: Int) = items[position]
             override fun getItemId(position: Int) = position.toLong()
@@ -362,11 +362,12 @@ internal class RoomUi(private val context: Context) {
                 return entry
             }
         }
+        adapter = entriesAdapter
         tag = IndexUpdate { updated ->
             val old = items
             items = updated
             if (old.size != updated.size || old.indices.any { (old[it].open == null) != (updated[it].open == null) }) {
-                (adapter as? BaseAdapter)?.notifyDataSetChanged()
+                entriesAdapter.notifyDataSetChanged()
             } else for (child in 0 until childCount) {
                 val index = firstVisiblePosition + child - headerViewsCount
                 val entry = updated.getOrNull(index) ?: continue

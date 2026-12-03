@@ -52,6 +52,38 @@ class OfflineLibraryTest {
         assertArrayEquals(bytes, library.stream(hash).readBytes())
     }
 
+    @Test fun selectedPlaylistReportsProgressAcrossPermissionDenialAndVerifiedTransfer() {
+        library.fullLibrary = false
+        library.enabled = true
+        library.saveCollection("playlist:evening", "Evening", listOf(member, member))
+        val pending = "Synced library · 0 songs ready\nEvening · 0 of 2 ready"
+        assertEquals(pending, library.storageSummary())
+        val server = MockWebServer()
+        server.start()
+        try {
+            val origin = server.url("/").toString().removeSuffix("/")
+            val room = Room(origin, device, "fixture", RoomNetwork(app, origin))
+            val denial = "On the server, open Settings → Devices and allow offline sync for this phone."
+            server.enqueue(MockResponse().setResponseCode(403).setBody(JSONObject().put("error", denial).toString()))
+            ReplicaSync.run(room, library) { false }
+            assertEquals(denial, library.options.getString("status", null))
+            assertEquals(pending, library.storageSummary())
+
+            val manifest = JSONObject().put("collection", "a".repeat(32)).put("next", "")
+            server.enqueue(MockResponse().setBody(manifest.put("tracks", JSONArray().put(JSONObject(track.toString()).put("original", JSONObject.NULL))).toString()))
+            assertTrue(ReplicaSync.run(room, library) { false })
+            assertTrue(library.options.getString("status", "")!!.contains("no audio"))
+            assertEquals(pending, library.storageSummary())
+
+            server.enqueue(MockResponse().setBody(manifest.put("tracks", JSONArray().put(track)).toString()))
+            server.enqueue(MockResponse().setBody(Buffer().write(bytes)))
+            assertTrue(ReplicaSync.run(room, library) { false })
+            val size = android.text.format.Formatter.formatShortFileSize(app, bytes.size.toLong())
+            assertEquals("Synced library · 1 song ready · $size\nEvening · 2 of 2 ready", library.storageSummary())
+            assertArrayEquals(bytes, library.stream(hash).readBytes())
+        } finally { server.shutdown() }
+    }
+
     @Test fun upgradesVersionTwoWithoutLosingSavedAudioOrPendingListens() {
         library.store(bytes.inputStream(), hash, bytes.size.toLong(), ".mp3", track, "round")
         library.enabled = true

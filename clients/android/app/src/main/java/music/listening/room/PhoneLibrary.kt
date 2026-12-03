@@ -283,6 +283,23 @@ internal class PhoneLibrary private constructor(val app: Context, val device: St
         it.moveToFirst(); it.getInt(0) to it.getLong(1)
     }
 
+    fun storageSummary(): String {
+        val (count, bytes) = stats()
+        val stored = when (count) {
+            0 -> "Synced library · 0 songs ready"
+            1 -> "Synced library · 1 song ready"
+            else -> "Synced library · $count songs ready"
+        }
+        val size = if (count == 0) "" else " · " + android.text.format.Formatter.formatShortFileSize(app, bytes)
+        val selected = collections()
+        val selection = when (selected.size) {
+            0 -> return stored + size
+            1 -> selected.single().let { "${it.title} · ${it.saved} of ${it.total} ready" }
+            else -> "${selected.size} collections · ${selected.sumOf { it.saved }} of ${selected.sumOf { it.total }} entries ready"
+        }
+        return "$stored$size\n$selection"
+    }
+
     private val visible = """NOT (s.key='phone:'||s.hash AND EXISTS
         (SELECT 1 FROM songs t WHERE t.hash=s.hash AND t.key!=s.key))"""
 

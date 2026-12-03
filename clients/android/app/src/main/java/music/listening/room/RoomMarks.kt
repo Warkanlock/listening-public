@@ -13,7 +13,7 @@ internal enum class Mark {
     ROOM, LIBRARY, EXPLORE, RADIO, PLAYING, INSIGHTS, PLAY, PAUSE, PREVIOUS, NEXT, SHUFFLE,
     SETTINGS, BROWSE, INFO, MAGNET, BACK, FORWARD, CLOSE, ALBUM, EXTERNAL, FOLDER, QUEUE, POSITION, MORE, EXPAND,
     EXTENSIONS, SEARCH, REFRESH, DOWNLOAD, PLAYLIST_ADD, QUEUE_ADD, QUEUE_NEXT, YOUTUBE, ARTIST, CHECK,
-    HEART, HEART_FILLED
+    BOOKMARK, HEART, HEART_FILLED
 }
 
 internal class RoomMark(private val mark: Mark, private val baseColor: Int, private val size: Int) : Drawable() {
@@ -48,6 +48,10 @@ internal class RoomMark(private val mark: Mark, private val baseColor: Int, priv
                     close()
                 }, pen)
             }
+            Mark.BOOKMARK -> c.drawPath(Path().apply {
+                moveTo(6f, 3f); lineTo(18f, 3f); lineTo(18f, 21f)
+                lineTo(12f, 17f); lineTo(6f, 21f); close()
+            }, pen)
             Mark.CHECK -> { line(5, 12, 10, 17); line(10, 17, 19, 7) }
             Mark.ROOM, Mark.PLAYING -> {
                 line(3, 10, 3, 14); line(7, 6, 7, 18); line(12, 2, 12, 22)
