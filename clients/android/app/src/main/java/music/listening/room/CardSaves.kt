@@ -88,7 +88,9 @@ internal class CardSaves(private val resolver: ContentResolver, private val tree
     }
 
     /** M3U comment lines bind verified files to room members even when the source goes offline. */
-    fun saveMp3Playlist(room: Room, playlist: SavedPlaylist, source: CardTrackList, progress: (Int) -> Unit): Int {
+    fun saveMp3Playlist(room: Room, playlist: SavedPlaylist, source: CardTrackList,
+                        onEncoding: (Int) -> Unit = {}, onTrack: (String) -> Unit = {},
+                        progress: (Int) -> Unit): Int {
         val marker = playlistMarker(room.cardOrigin, playlist.key)
         val name = "${safe(playlist.name)} [$marker].m3u8"
         var previous = manifests(marker)
@@ -146,8 +148,9 @@ internal class CardSaves(private val resolver: ContentResolver, private val tree
             operation.check()
             val track = member.track ?: continue
             if (checked.add(member.id)) {
+                onTrack(track.title)
                 try {
-                    local[member.id] = saveTrack(room, track, CardFormat.Mp3)
+                    local[member.id] = saveTrack(room, track, CardFormat.Mp3, onEncoding = onEncoding)
                 } catch (error: CardTrackProblem) {
                     retainVerified(member.id)
                     if (member.id !in local) problem = problem ?: "${track.title}: ${error.message}"
@@ -183,7 +186,8 @@ internal class CardSaves(private val resolver: ContentResolver, private val tree
     }
 
     private fun saveTrack(room: Room, track: SaveTrack, profile: CardFormat,
-                          wire: MobileAudio = profile.source, originalSha: String? = null, checkOriginal: () -> Unit = {}): String {
+                          wire: MobileAudio = profile.source, originalSha: String? = null,
+                          onEncoding: ((Int) -> Unit)? = null, checkOriginal: () -> Unit = {}): String {
         operation.check()
         scratch.mkdirs()
         val stamp = key(room.cardOrigin + room.id + track.url + wire.wire)
@@ -259,15 +263,15 @@ internal class CardSaves(private val resolver: ContentResolver, private val tree
         try {
             if (encoded != null) {
                 try {
-                    Mp3Encoder.convert(part, encoded, track, operation)
+                    Mp3Encoder.convert(part, encoded, track, operation, onEncoding)
                 } catch (error: UnsupportedCardAudio) {
                     operation.check()
                     if (wire != MobileAudio.Original) throw error
                     // Older phones can lack a decoder for a room original (for example ALAC).
                     // The paired room already provides a verified, Android-decodable AAC rendition.
-                    return saveTrack(room, track, profile, MobileAudio.Aac, audio.sha, {
+                    return saveTrack(room, track, profile, MobileAudio.Aac, audio.sha, onEncoding) {
                         if (probe() != audio) throw CardTrackProblem("This track changed in the room. Tap Retry to save it.")
-                    }).also {
+                    }.also {
                         part.delete()
                         tag.delete()
                     }

@@ -27,7 +27,13 @@ class Mp3EncoderTest {
             wav.writeBytes(pcm.array())
             assertFalse(wav.inputStream().use { Mp3Encoder.isMp3(it.fd) })
             val track = SaveTrack("/api/audio/1", "Mélodie", "Artist", "Album", 1.0)
-            Mp3Encoder.convert(wav, mp3, track, CardSaveOperation())
+            val progress = mutableListOf<Int>()
+            Mp3Encoder.convert(wav, mp3, track, CardSaveOperation(), progress::add)
+            assertEquals(0, progress.first())
+            assertTrue(progress.any { it in 5..95 })
+            assertEquals(99, progress.last())
+            assertTrue(progress.zipWithNext().all { (last, next) -> next > last })
+            assertTrue(progress.all { it == 99 || it % 5 == 0 })
             assertTrue(mp3.inputStream().use { Mp3Encoder.isMp3(it.fd) })
             val padded = File.createTempFile("padded", ".mp3", scratch)
             try {
@@ -50,10 +56,13 @@ class Mp3EncoderTest {
                 metadata.release()
             }
             try {
-                Mp3Encoder.convert(wav, mp3, track.copy(seconds = 15.0), CardSaveOperation())
+                progress.clear()
+                Mp3Encoder.convert(wav, mp3, track.copy(seconds = 15.0), CardSaveOperation(), progress::add)
                 fail("A truncated conversion was accepted")
             } catch (e: IOException) {
                 assertTrue(e.message.orEmpty().contains("duration"))
+                assertEquals(0, progress.first())
+                assertEquals(99, progress.last())
             }
         } finally {
             wav.delete()

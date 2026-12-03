@@ -1,0 +1,197 @@
+package music.listening.room
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import java.io.File
+
+internal const val VIEW_PLAYLIST_SAVE = "view_playlist_save"
+
+internal data class PlaylistSaveTarget(val replica: String, val key: String, val card: Uri)
+
+internal data class PlaylistSaveProgress(
+    val id: String,
+    val name: String,
+    val ready: Int = 0,
+    val total: Int? = null,
+    val track: String? = null,
+    val encodingPercent: Int? = null,
+    val queued: Boolean = false,
+    val target: PlaylistSaveTarget? = null,
+) {
+    companion object {
+        const val METER_MAX = 10_000
+    }
+
+    val meterValue: Int get() {
+        val count = total ?: return 0
+        if (count <= 0) return 0
+        val completed = ready.coerceIn(0, count)
+        if (completed == count) return METER_MAX
+        val encoded = encodingPercent?.coerceIn(0, 99) ?: 0
+        return ((completed * 100L + encoded) * METER_MAX / (count * 100L)).toInt()
+    }
+
+    fun detailsIntent(context: Context): Intent? = target?.let {
+        CardSaveActivity.forPlaylist(context, it.replica, it.key, name, total ?: 0)
+            .setData(it.card).setAction(id).putExtra(VIEW_PLAYLIST_SAVE, true)
+    }
+
+    val status: String get() = when {
+        queued -> "Queued for microSD"
+        total == null -> "Checking the playlist…"
+        else -> "$ready of $total MP3s ready"
+    }
+}
+
+/** Active operations own their entries. A killed process cannot leave a phantom progress bar. */
+internal object PlaylistSaveTransfers {
+    private val main = Handler(Looper.getMainLooper())
+    private val operations = linkedMapOf<CardSaveOperation, PlaylistSaveProgress>()
+    private val listeners = mutableSetOf<(List<PlaylistSaveProgress>) -> Unit>()
+    private var pending = false
+
+    @Synchronized fun current(): List<PlaylistSaveProgress> =
+        operations.values.sortedBy { it.queued }.distinctBy { it.id }
+
+    @Synchronized fun publish(task: CardSaveOperation, progress: PlaylistSaveProgress) {
+        if (task.cancelled) return
+        operations[task] = progress
+        changed()
+    }
+
+    @Synchronized fun finish(task: CardSaveOperation) {
+        if (operations.remove(task) != null) changed()
+    }
+
+    // UI observers subscribe on the main thread and immediately see any active transfer.
+    fun observe(listener: (List<PlaylistSaveProgress>) -> Unit) {
+        listeners.add(listener)
+        listener(current())
+    }
+
+    fun remove(listener: (List<PlaylistSaveProgress>) -> Unit) {
+        listeners.remove(listener)
+    }
+
+    private fun changed() {
+        if (pending) return
+        pending = true
+        main.post {
+            val snapshot = synchronized(this) {
+                pending = false
+                current()
+            }
+            listeners.toList().forEach { it(snapshot) }
+        }
+    }
+}
+
+/** Publishes finer-grained in-app updates independently of Android's notification rate limit. */
+internal class PlaylistSaveReport(
+    private val context: Context,
+    val task: CardSaveOperation,
+    val initial: PlaylistSaveProgress,
+    private val notificationId: Int,
+) {
+    private val notifications = context.getSystemService(NotificationManager::class.java)
+    private val prefs = context.getSharedPreferences("card_saves", Context.MODE_PRIVATE)
+    private val id = initial.id
+    private val main = Handler(Looper.getMainLooper())
+    private var lastNotification = 0L
+    private var latestNotice: PlaylistSaveProgress? = null
+    private var progress = initial
+    private val sendNotice = Runnable {
+        synchronized(this) {
+            val value = latestNotice
+            latestNotice = null
+            if (value != null && !task.cancelled) {
+                notifications.notify(notificationId, ongoing(value))
+                lastNotification = SystemClock.uptimeMillis()
+            }
+        }
+    }
+
+    init {
+        notifications.createNotificationChannel(NotificationChannel(CHANNEL, "Playlist saves", NotificationManager.IMPORTANCE_LOW))
+    }
+
+    private fun open(intent: Intent): PendingIntent = PendingIntent.getActivity(context, 0, intent,
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+
+    fun ongoing(value: PlaylistSaveProgress): Notification {
+        val detail = when {
+            value.encodingPercent != null -> "${value.track} · Encoding ${value.encodingPercent}%"
+            value.track != null -> value.track
+            else -> value.status
+        }
+        return Notification.Builder(context, CHANNEL).setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle(value.name).setContentText(detail)
+            .setSubText(if (value.track != null) value.status else null)
+            .setOnlyAlertOnce(true).setOngoing(true).setShowWhen(false)
+            .apply {
+                if (Build.VERSION.SDK_INT >= 31) setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+            }
+            .setProgress(PlaylistSaveProgress.METER_MAX, value.meterValue, value.total == null)
+            .setContentIntent(open(requireNotNull(value.detailsIntent(context)))).build()
+    }
+
+    fun update(value: PlaylistSaveProgress, notify: Boolean = true) {
+        task.check()
+        val previous = progress
+        progress = value
+        PlaylistSaveTransfers.publish(task, value)
+        if (previous.queued != value.queued || previous.total != value.total || previous.ready != value.ready) {
+            prefs.edit().putBoolean("saving/$id", true).putBoolean("failed/$id", false).putString(id, value.status).apply()
+        }
+        if (notify) synchronized(this) {
+            if (latestNotice == null) main.postAtTime(sendNotice, lastNotification + 1000L)
+            latestNotice = value
+        }
+    }
+
+    fun copy(room: Room, card: Uri, playlist: SavedPlaylist, source: CardTrackList): Int {
+        update(initial.copy(total = source.total))
+        CardHistory.forRoom(context, room).rememberPlaylist(CardSaves.playlistMarker(room.cardOrigin, playlist.key))
+        val saves = CardSaves(context.contentResolver, card, File(context.cacheDir, "card-transfers"), task)
+        return saves.saveMp3Playlist(room, playlist, source,
+            onEncoding = { update(progress.copy(encodingPercent = it)) },
+            onTrack = { update(progress.copy(track = it, encodingPercent = null)) },
+        ) { done -> update(progress.copy(ready = done, track = null, encodingPercent = null)) }
+    }
+
+    fun complete(detail: String, failed: Boolean) {
+        if (task.cancelled || !notifications.areNotificationsEnabled()) return
+        val intent = if (failed) requireNotNull(initial.detailsIntent(context))
+            else Intent(context, CardActivity::class.java).setData(initial.target?.card)
+                .putExtra(OPEN_SAVED_PLAYLISTS, true)
+        val icon = if (failed) android.R.drawable.stat_notify_error else android.R.drawable.stat_sys_download_done
+        val notice = Notification.Builder(context, CHANNEL).setSmallIcon(icon)
+            .setContentTitle(initial.name).setContentText(detail).setStyle(Notification.BigTextStyle().bigText(detail))
+            .setOnlyAlertOnce(true).setAutoCancel(true).setContentIntent(open(intent)).build()
+        notifications.notify(id, FINISHED, notice)
+    }
+
+    fun finish() {
+        synchronized(this) {
+            main.removeCallbacks(sendNotice)
+            latestNotice = null
+        }
+        PlaylistSaveTransfers.finish(task)
+    }
+
+    fun clearPreviousNotice() = notifications.cancel(id, FINISHED)
+
+    private companion object {
+        const val CHANNEL = "microSD-playlists"
+        const val FINISHED = 3219
+    }
+}

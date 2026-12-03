@@ -32,6 +32,13 @@ class CardSaveActivity : Activity() {
     private val directSave get() = intent.getBooleanExtra(DIRECT_SAVE, false)
     private val transferStatus by lazy { getSharedPreferences("card_saves", MODE_PRIVATE) }
     private var statusKey: String? = null
+    private lateinit var progress: PlaylistSaveProgressView
+    private lateinit var browse: Button
+    private var transfers = emptyList<PlaylistSaveProgress>()
+    private val transferObserver: (List<PlaylistSaveProgress>) -> Unit = {
+        transfers = it
+        renderTransferStatus()
+    }
     private var choosingFolder = false
     private val statusListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         val id = statusKey
@@ -78,6 +85,11 @@ class CardSaveActivity : Activity() {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         layout.addView(status)
+        progress = PlaylistSaveProgressView(this, ui, detailed = true)
+        layout.addView(progress)
+        browse = ui.button("Continue browsing") { finish() }.apply { visibility = View.GONE }
+        if (directSave) layout.addView(browse)
+        else frame.addView(PlaylistSaveProgressView(this, ui))
         problem = RoomProblemView(this, ui)
         layout.addView(problem)
         find = ui.button("Connect over Wi-Fi", true) { findRoom() }.apply {
@@ -114,7 +126,8 @@ class CardSaveActivity : Activity() {
         }
         setContentView(frame)
         val folders = getSharedPreferences("card", MODE_PRIVATE)
-        tree = (if (directSave) folders.getString("sd_tree", null) else null)?.let(Uri::parse)
+        val viewingSave = directSave && intent.getBooleanExtra(VIEW_PLAYLIST_SAVE, false)
+        tree = if (viewingSave) intent.data else (if (directSave) folders.getString("sd_tree", null) else null)?.let(Uri::parse)
             ?: folders.getString("tree", null)?.let(Uri::parse)
         if (directSave && selected != null) {
             format.visibility = View.GONE
@@ -124,7 +137,7 @@ class CardSaveActivity : Activity() {
                 startActivity(Intent(this, CardActivity::class.java).putExtra(OPEN_SAVED_PLAYLISTS, true))
             })
             choosingFolder = state?.getBoolean("choosing_folder") == true
-            if (state == null) startCardTransfer(selected)
+            if (state == null && !viewingSave) startCardTransfer(selected)
             else {
                 statusKey = tree?.let { CardPlaylistTransfer.statusKey(intent.getStringExtra(PLAYLIST_REPLICA)!!, selected.key, it) }
                 status.text = "Choose a Music folder on your microSD card."
@@ -135,12 +148,22 @@ class CardSaveActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        if (directSave) PlaylistSaveTransfers.observe(transferObserver)
         transferStatus.registerOnSharedPreferenceChangeListener(statusListener)
         renderTransferStatus()
     }
 
     private fun renderTransferStatus() {
         val id = statusKey ?: return
+        val live = transfers.firstOrNull { it.id == id }
+        progress.render(live)
+        browse.visibility = if (live == null) View.GONE else View.VISIBLE
+        if (live != null) {
+            problem.clear()
+            status.visibility = View.GONE
+            action.visibility = View.GONE
+            return
+        }
         val detail = transferStatus.getString(id, null) ?: return
         if (transferStatus.getBoolean("failed/$id", false)) {
             status.visibility = View.GONE
@@ -177,11 +200,13 @@ class CardSaveActivity : Activity() {
             startForegroundService(Intent(this, CardPlaylistTransfer::class.java).setData(card)
                 .putExtra("replica", replica).putExtra("key", choice.key).putExtra("name", choice.name)
                 .putExtra("allow_metered", allowMetered))
+            offerSaveNotifications()
         }
         fun waitForNetwork() {
             CardPlaylistCatchup.schedule(this, replica, card, choice, immediate = true)
             transferStatus.edit().putBoolean("failed/$id", false)
                 .putBoolean("saving/$id", false).putString(id, "Queued. Saving will start on an unmetered connection.").apply()
+            offerSaveNotifications()
         }
         val connectivity = getSystemService(android.net.ConnectivityManager::class.java)
         when {
@@ -194,6 +219,16 @@ class CardSaveActivity : Activity() {
                 .show()
             else -> start(allowMetered = false)
         }
+    }
+
+    private fun offerSaveNotifications() {
+        if (android.os.Build.VERSION.SDK_INT < 33) return
+        val permission = android.Manifest.permission.POST_NOTIFICATIONS
+        if (checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        val settings = getSharedPreferences("card", MODE_PRIVATE)
+        if (settings.getBoolean("asked_save_notifications", false)) return
+        settings.edit().putBoolean("asked_save_notifications", true).apply()
+        requestPermissions(arrayOf(permission), 3217)
     }
 
     private fun formatLabel() = "Save format · " + CardFormat.load(this).label
@@ -503,6 +538,7 @@ class CardSaveActivity : Activity() {
     }
 
     override fun onStop() {
+        if (directSave) PlaylistSaveTransfers.remove(transferObserver)
         transferStatus.unregisterOnSharedPreferenceChangeListener(statusListener)
         operation?.cancel()
         super.onStop()
@@ -525,11 +561,14 @@ class CardSaveActivity : Activity() {
             forPlaylist(context, room, playlist.key, playlist.name, playlist.row.optInt("entries", playlist.playable))
 
         internal fun forPlaylist(context: android.content.Context, room: Room, key: String, name: String, entries: Int) =
+            forPlaylist(context, room.replicaId, key, name, entries)
+
+        internal fun forPlaylist(context: android.content.Context, replica: String, key: String, name: String, entries: Int) =
             Intent(context, CardSaveActivity::class.java)
                 .putExtra(DIRECT_SAVE, true)
                 .putExtra(PLAYLIST_KEY, key)
                 .putExtra(PLAYLIST_NAME, name)
                 .putExtra(PLAYLIST_READY, entries)
-                .putExtra(PLAYLIST_REPLICA, room.replicaId)
+                .putExtra(PLAYLIST_REPLICA, replica)
     }
 }
