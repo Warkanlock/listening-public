@@ -1475,6 +1475,7 @@ input[type=range] { height: 3px; accent-color: var(--accent); cursor: pointer; }
 .download-updates-song small { color: var(--muted); font-size: var(--font-base); }
 .download-updates-song .request-status { justify-self: start; }
 .download-updates-actions { grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); }
+.download-updates-bulk { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); padding: var(--space-4) 0 0 var(--space-5); }
 .download-update-dismiss, .download-update-mark {
   min-height: var(--action-height); border: 0; border-radius: var(--radius-lg); background: transparent; color: var(--muted);
 }
