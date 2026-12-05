@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 
 from system.formats import REQUEST_AUDIO_FORMATS, REQUEST_FORMAT_NAMES
-from system.normalize import normalize_title, song_key
+from system.normalize import first_artist, normalize_title, simplify_title, song_key
 
 MIN_BITRATE = 192_000
 DURATION_TOLERANCE = 5.5
@@ -211,9 +211,8 @@ def title_is_generic(actual):
     return not downloaded or re.fullmatch(_GENERIC_TAG, downloaded) is not None
 
 
-def title_matches(expected, actual):
-    if title_is_generic(actual):
-        return True
+def _title_matches(expected, actual):
+    """The raw title comparison: no generic-tag pass, no simplification."""
     target = normalize_title(expected)
     downloaded = normalize_title(actual)
     if not target or not downloaded:
@@ -222,6 +221,22 @@ def title_matches(expected, actual):
     if not target:
         return False
     return target in downloaded or SequenceMatcher(None, target, downloaded).ratio() >= TITLE_SIMILARITY
+
+
+def title_matches(expected, actual):
+    if title_is_generic(actual):
+        return True
+    if _title_matches(expected, actual):
+        return True
+    # A file's tag almost never carries the catalog title's trailing
+    # version descriptors (ADR 0019): "Starter" is the right tag for
+    # "Starter - Remastered in 192 KHz". The simplified title is held to
+    # this same match test; the bitrate, duration and format legs of
+    # the judge are untouched.
+    if not expected:
+        return False
+    simplified = simplify_title(expected)
+    return simplified != expected and _title_matches(simplified, actual)
 
 
 def judge(expected_title, expected_length, media):
@@ -362,7 +377,10 @@ def judge_download(expected_title, expected_length, media, suffix, requested_for
             if reason:
                 return Verdict(False, reason)
         elif not require_identity and expected_artist and media.get("artist"):
-            if song_key(expected_artist, "")[0] != song_key(media["artist"], "")[0]:
+            # Catalog credit strings name every collaborator while a file
+            # tag usually names only the first (ADR 0019), so both sides
+            # are compared by their first credited artist.
+            if song_key(first_artist(expected_artist), "")[0] != song_key(first_artist(media["artist"]), "")[0]:
                 return Verdict(False, "The artist tag does not identify this performer")
         containers = media.get("container", "").split(",")
         if not any(ext == suffix for ext, _, _ in formats):

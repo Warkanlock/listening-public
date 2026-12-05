@@ -22,6 +22,7 @@ These records explain why Listening works the way it does. See the [architecture
 | [0016](0016-private-installation-and-household-accounts.md) | Authenticate private rooms and keep member listening profiles separate | Accepted |
 | [0017](0017-offline-failover-and-listen-reporting.md) | Fail over to the phone copy when the room is unreachable, and report offline listens at sync | Accepted |
 | [0018](0018-search-by-simplified-title-and-first-artist.md) | Search for a song by its simplified title and first artist | Accepted |
+| [0019](0019-verification-judges-by-simplified-title-and-first-artist.md) | Verification judges a copy by the simplified title and first artist | Accepted |
 
 ## Former plan numbers
 
