@@ -341,9 +341,65 @@ def candidates_from(response):
             yield entry
 
 
+def first_artist(artist):
+    """The first credited artist; peer file paths rarely name the rest."""
+    return re.split(r",|;|\s+(?:featuring|feat\.?|ft\.?)\s+", artist, maxsplit=1,
+                    flags=re.IGNORECASE)[0].strip()
+
+
+_DESCRIPTOR_WORDS = {"edit", "version", "mix", "radio", "club", "extended",
+                     "single", "vocal", "instrumental", "album", "original",
+                     "digital", "mono", "stereo", "in", "khz", "hz"}
+_BARE_REMASTER = re.compile(
+    r"\s*[-(]\s*(?:(?:digital|original)\s+)?(?:\d{4}\s+)?"
+    r"remaster(?:ed)?(?:\s+\d{4})?\)?\s*$", flags=re.IGNORECASE)
+
+
+def _descriptor_segment(segment):
+    """Whether a trailing dash or parenthesis segment is only a descriptor.
+
+    Every word must be descriptor vocabulary, a number or a remaster form,
+    and at least one word must name the kind (a remaster, an edit, a
+    version, a mix). A segment with any other word is part of the title:
+    "My Version of You" and "Mix Tape" stay, "Remastered in 192 KHz" goes.
+    """
+    words = re.findall(r"[a-z0-9]+", segment.lower())
+    if not words:
+        return False
+    core = any(word.startswith("remaster") or word in ("edit", "version", "mix")
+               for word in words)
+    return core and all(word in _DESCRIPTOR_WORDS or word.isdigit()
+                        or word.startswith("remaster") for word in words)
+
+
+def _strip_descriptor_tail(title):
+    bare = _BARE_REMASTER.sub("", title).strip()
+    if bare != title:
+        return bare
+    dash = re.search(r"\s*[-–—]\s*([^-–—]+)$", title)
+    if dash and _descriptor_segment(dash.group(1)):
+        return title[:dash.start()].strip()
+    paren = re.search(r"\s*\(([^()]*)\)\s*$", title)
+    if paren and _descriptor_segment(paren.group(1)):
+        return title[:paren.start()].strip()
+    return title
+
+
 def simplify_title(title):
-    return re.sub(r"\s*[-(]\s*(?:(?:digital|original)\s+)?(?:\d{4}\s+)?"
-                  r"remaster(?:ed)?(?:\s+\d{4})?\)?\s*$", "", title, flags=re.IGNORECASE).strip() or title
+    """The title without trailing version descriptors.
+
+    Peer file paths almost never carry descriptors such as a remaster, an
+    edit or a vocal version, and a peer search only matches files whose
+    path contains every query word, so a descriptor in the query hides
+    copies that are really there. Descriptors the listener asked for stay
+    on the request itself, in its version and performance fields.
+    """
+    simplified = title.strip()
+    while True:
+        stripped = _strip_descriptor_tail(simplified)
+        if stripped == simplified:
+            return simplified or title
+        simplified = stripped
 
 
 def engine_recording(record, search_title, suffixes, preferred):
@@ -366,8 +422,7 @@ def request_recording(row, record, choice):
 
 def matching_copies(recording, candidates):
     """Exclude known unrelated results while preserving unclassified plugin candidates."""
-    artist = credit_key(re.split(r",|;|\s+(?:featuring|feat\.?|ft\.?)\s+", recording["artist"], maxsplit=1,
-                                 flags=re.IGNORECASE)[0])
+    artist = credit_key(first_artist(recording["artist"]))
     title = credit_key(simplify_title(recording["title"]))
     if not artist or not title:
         return candidates
@@ -381,6 +436,23 @@ def matching_copies(recording, candidates):
     return matching
 
 
+def _query_title(recording):
+    """The words the peer network is asked about for a recording.
+
+    A stored search title composed from the title plus its version and
+    performance decorations asks about the plain title instead: the
+    decorations travel in their own fields and keep guiding copy choice,
+    but as query words they match no peer path. A search title that says
+    something else (a transliteration, another language) is respected,
+    simplified like any title.
+    """
+    plain_title = " ".join(recording["title"].lower().split())
+    plain_search = " ".join(recording["search_title"].lower().split())
+    if plain_search == plain_title or plain_search.startswith(plain_title + " "):
+        return simplify_title(recording["title"])
+    return simplify_title(recording["search_title"])
+
+
 def search_recording(selection, recording, *, timeout=None):
     sources = selected_engine_sources(selection, for_acquisition=True)
     budget = WORKER_TIMEOUT_SECONDS["search"] + MANAGER_RESPONSE_GRACE_SECONDS
@@ -388,7 +460,8 @@ def search_recording(selection, recording, *, timeout=None):
         budget = min(budget, timeout)
     with timed_stage(selection["search"], "search", budget):
         query = " ".join(" ".join(part.lower().split())[:400]
-                         for part in (recording["search_title"], recording["artist"])).strip()
+                         for part in (_query_title(recording),
+                                      first_artist(recording["artist"]))).strip()
         reply = manager_call("search", timeout=budget, engine=selection["search"],
                              recording={**recording, "search_query": query})
     candidates = list(candidates_from(reply))

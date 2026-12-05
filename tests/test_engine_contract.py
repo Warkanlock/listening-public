@@ -451,6 +451,75 @@ class EngineRunnerTests(WorkspaceTestCase):
         self.assertEqual(search["recording"]["search_query"], "aurora artist 1")
         self.assertEqual([copy["id"] for copy in copies], ["match"])
 
+    def test_simplify_title_strips_only_trailing_version_descriptors(self):
+        cases = {
+            "Starter - Remastered in 192 KHz": "Starter",
+            "2000 Blacks Got to Be Free - Edit": "2000 Blacks Got to Be Free",
+            "A Felicidade (Vocal Version)": "A Felicidade",
+            "Song - Radio Edit": "Song",
+            "Song - Single Version": "Song",
+            "Song - Radio Mix": "Song",
+            "Song (Extended Mix)": "Song",
+            "Song (2011 Remaster)": "Song",
+            "Karina (Domingo no Grajaú)": "Karina (Domingo no Grajaú)",
+            "Song - My Version of You": "Song - My Version of You",
+            "Song - A Version of Events": "Song - A Version of Events",
+            "Song (Mix Tape)": "Song (Mix Tape)",
+            "Edit the Sad Parts": "Edit the Sad Parts",
+            "Song - Part 2": "Song - Part 2",
+            "Song - Live": "Song - Live",
+            "因果": "因果",
+        }
+        for title, expected in cases.items():
+            with self.subTest(title=title):
+                self.assertEqual(engine_contract.simplify_title(title), expected)
+
+    def test_search_query_uses_the_simplified_title_and_first_artist(self):
+        cases = (
+            ("Starter - Remastered in 192 KHz", "Lucio Dalla", "starter lucio dalla"),
+            ("2000 Blacks Got to Be Free - Edit", "Fela Kuti, Roy Ayers",
+             "2000 blacks got to be free fela kuti"),
+            ("A Felicidade (Vocal Version)", "Antônio Carlos Jobim, Luiz Bonfá",
+             "a felicidade antônio carlos jobim"),
+            ("Bem Bom", "Liniker e os Caramelows, Liniker, Caramelows, Mahmundi",
+             "bem bom liniker e os caramelows"),
+        )
+        respond = self.respond
+
+        def listed(request):
+            if request["action"] != "search":
+                return respond(request)
+            self.requests.append(request)
+            return {"ok": True, "candidates": []}
+
+        with mock.patch.object(self, "respond", side_effect=listed):
+            for title, artist, expected in cases:
+                with self.subTest(title=title):
+                    record = {"key": 7, "title": title, "artist": artist, "album": "", "length": 0}
+                    recording = engine_contract.engine_recording(record, title, [".flac"], "flac")
+                    self.requests.clear()
+                    engine_contract.search_recording(self.selection, recording)
+                    search = next(call for call in self.requests if call["action"] == "search")
+                    self.assertEqual(search["recording"]["search_query"], expected)
+
+    def test_search_query_ignores_version_words_appended_to_the_search_title(self):
+        record = {"key": 9, "title": "Song", "artist": "Artist 1", "album": "", "length": 0}
+        recording = engine_contract.engine_recording(record, "Song 2011 Remaster", [".flac"], "flac")
+        recording["version"] = "2011 Remaster"
+        respond = self.respond
+
+        def listed(request):
+            if request["action"] != "search":
+                return respond(request)
+            self.requests.append(request)
+            return {"ok": True, "candidates": []}
+
+        with mock.patch.object(self, "respond", side_effect=listed):
+            engine_contract.search_recording(self.selection, recording)
+        search = next(call for call in self.requests if call["action"] == "search")
+        self.assertEqual(search["recording"]["search_query"], "song artist 1")
+        self.assertEqual(search["recording"]["version"], "2011 Remaster")
+
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg required")
     def test_replacement_keeps_old_audio_until_a_verified_copy_takes_its_place(self):
         record = self.record(1, "玻璃", length=2)
