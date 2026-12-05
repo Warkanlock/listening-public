@@ -151,6 +151,73 @@ class TitleMatchesThresholdTests(unittest.TestCase):
         self.assertFalse(title_matches("abcdefghij", "abcde12345"))
 
 
+class TitleMatchesDescriptorTests(unittest.TestCase):
+    """ADR 0019: a tag is also judged against the simplified title.
+
+    Streaming titles carry trailing version descriptors that a real
+    file's tag almost never repeats; the plain title is the tag the
+    right copy actually carries.
+    """
+
+    def test_trailing_descriptors_do_not_hide_the_tag(self):
+        self.assertTrue(title_matches("Starter - Remastered in 192 KHz", "Starter"))
+        self.assertTrue(title_matches("Song - Radio Mix", "Song"))
+        self.assertTrue(title_matches("A Felicidade (Vocal Version)", "A Felicidade"))
+        self.assertTrue(title_matches("2000 Blacks Got to Be Free - Edit", "2000 Blacks Got To Be Free"))
+
+    def test_non_descriptor_tails_stay_part_of_the_title(self):
+        self.assertFalse(title_matches("Song - My Version of You", "Song"))
+        self.assertFalse(title_matches("Song (Mix Tape)", "Song"))
+        self.assertFalse(title_matches("Karina (Domingo no Grajaú)", "Karina"))
+
+    def test_simplification_does_not_rescue_an_unrelated_tag(self):
+        self.assertFalse(title_matches("Starter - Remastered in 192 KHz", "Comfortably Numb"))
+
+
+class DownloadDescriptorIdentityTests(unittest.TestCase):
+    """ADR 0019 at the download gate, in the shapes the room hit live."""
+
+    def test_copy_tagged_with_the_plain_title_verifies(self):
+        facts = {"title": "Starter", "artist": "Lucio Dalla", "duration": 392.03,
+                 "bitrate": 859341, "stream_bitrate": 0, "codec": "flac", "container": "flac"}
+        verdict = judge_download("Starter - Remastered in 192 KHz", 392.026, facts, ".flac",
+                                 "any_format", expected_artist="Lucio Dalla")
+        self.assertTrue(verdict.ok, verdict.reason)
+
+    def test_full_credit_string_matches_a_first_artist_tag(self):
+        facts = {"title": "Bem Bom", "artist": "Liniker e os Caramelows", "duration": 230.61,
+                 "bitrate": 900000, "stream_bitrate": 0, "codec": "flac", "container": "flac"}
+        verdict = judge_download("Bem Bom", 230.61, facts, ".flac", "any_format",
+                                 expected_artist="Liniker e os Caramelows, Liniker, Caramelows, Mahmundi")
+        self.assertTrue(verdict.ok, verdict.reason)
+
+    def test_a_collaborator_alone_is_not_the_performer(self):
+        facts = {"title": "Bem Bom", "artist": "Mahmundi", "duration": 230.61,
+                 "bitrate": 900000, "stream_bitrate": 0, "codec": "flac", "container": "flac"}
+        verdict = judge_download("Bem Bom", 230.61, facts, ".flac", "any_format",
+                                 expected_artist="Liniker e os Caramelows, Liniker, Caramelows, Mahmundi")
+        self.assertFalse(verdict.ok)
+
+    def test_a_different_cut_still_fails_on_duration(self):
+        # The full-length recording is not the Edit, however its tag reads:
+        # the 5.5 second tolerance is what keeps a different cut out.
+        facts = {"title": "2000 Blacks Got To Be Free", "artist": "Fela Kuti", "duration": 1118.95,
+                 "bitrate": 900000, "stream_bitrate": 0, "codec": "flac", "container": "flac"}
+        verdict = judge_download("2000 Blacks Got to Be Free - Edit", 293.25, facts, ".flac",
+                                 "any_format", expected_artist="Fela Kuti")
+        self.assertFalse(verdict.ok)
+        self.assertIn("duration differs", verdict.reason)
+
+    def test_replacement_identity_stays_exact(self):
+        # require_identity re-imposes exact title and artist words after
+        # the base judge passes; the simplification must not leak into it.
+        facts = {"title": "Starter", "artist": "Lucio Dalla", "duration": 392.03,
+                 "bitrate": 859341, "stream_bitrate": 0, "codec": "flac", "container": "flac"}
+        verdict = judge_download("Starter - Remastered in 192 KHz", 392.026, facts, ".flac",
+                                 "any_format", expected_artist="Lucio Dalla", require_identity=True)
+        self.assertFalse(verdict.ok)
+
+
 class ProbeTests(unittest.TestCase):
     """A6 test 10: probe() against a fake ffprobe on PATH."""
 

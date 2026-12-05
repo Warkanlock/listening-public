@@ -16,7 +16,7 @@ from pathlib import Path
 
 from system.client_artifacts import release_version
 from system.formats import REQUEST_SUFFIXES
-from system.normalize import credit_key
+from system.normalize import credit_key, first_artist, simplify_title
 
 ROOT = Path(__file__).resolve().parents[2]
 PROTOCOL_VERSION = 1
@@ -339,67 +339,6 @@ def candidates_from(response):
                 if type(candidate.get(field)) is bool:
                     entry[field] = candidate[field]
             yield entry
-
-
-def first_artist(artist):
-    """The first credited artist; peer file paths rarely name the rest."""
-    return re.split(r",|;|\s+(?:featuring|feat\.?|ft\.?)\s+", artist, maxsplit=1,
-                    flags=re.IGNORECASE)[0].strip()
-
-
-_DESCRIPTOR_WORDS = {"edit", "version", "mix", "radio", "club", "extended",
-                     "single", "vocal", "instrumental", "album", "original",
-                     "digital", "mono", "stereo", "in", "khz", "hz"}
-_BARE_REMASTER = re.compile(
-    r"\s*[-(]\s*(?:(?:digital|original)\s+)?(?:\d{4}\s+)?"
-    r"remaster(?:ed)?(?:\s+\d{4})?\)?\s*$", flags=re.IGNORECASE)
-
-
-def _descriptor_segment(segment):
-    """Whether a trailing dash or parenthesis segment is only a descriptor.
-
-    Every word must be descriptor vocabulary, a number or a remaster form,
-    and at least one word must name the kind (a remaster, an edit, a
-    version, a mix). A segment with any other word is part of the title:
-    "My Version of You" and "Mix Tape" stay, "Remastered in 192 KHz" goes.
-    """
-    words = re.findall(r"[a-z0-9]+", segment.lower())
-    if not words:
-        return False
-    core = any(word.startswith("remaster") or word in ("edit", "version", "mix")
-               for word in words)
-    return core and all(word in _DESCRIPTOR_WORDS or word.isdigit()
-                        or word.startswith("remaster") for word in words)
-
-
-def _strip_descriptor_tail(title):
-    bare = _BARE_REMASTER.sub("", title).strip()
-    if bare != title:
-        return bare
-    dash = re.search(r"\s*[-–—]\s*([^-–—]+)$", title)
-    if dash and _descriptor_segment(dash.group(1)):
-        return title[:dash.start()].strip()
-    paren = re.search(r"\s*\(([^()]*)\)\s*$", title)
-    if paren and _descriptor_segment(paren.group(1)):
-        return title[:paren.start()].strip()
-    return title
-
-
-def simplify_title(title):
-    """The title without trailing version descriptors.
-
-    Peer file paths almost never carry descriptors such as a remaster, an
-    edit or a vocal version, and a peer search only matches files whose
-    path contains every query word, so a descriptor in the query hides
-    copies that are really there. Descriptors the listener asked for stay
-    on the request itself, in its version and performance fields.
-    """
-    simplified = title.strip()
-    while True:
-        stripped = _strip_descriptor_tail(simplified)
-        if stripped == simplified:
-            return simplified or title
-        simplified = stripped
 
 
 def engine_recording(record, search_title, suffixes, preferred):

@@ -1,0 +1,13 @@
+# 0019. Verification judges a copy by the simplified title and first artist
+
+Accepted.
+
+ADR 0018 fixed what the room asks the peer network for. The same catalog metadata was also defeating the room's own verification. A downloaded copy counts only when its title tag matches, and the comparison ran against the raw catalog title: "Starter" is the tag on every real copy of "Starter - Remastered in 192 KHz", and it failed as "title tag differs". The performer check had the mirror problem: it compared a file's artist tag against the full credit string ("Liniker e os Caramelows, Liniker, Caramelows, Mahmundi"), which no tag repeats. The practical result was a room that could hold a verified copy of a song, downloaded under a standalone request, while the catalog track for that same song still reported "No copy found" and could never adopt the copy it already had.
+
+Verification now judges a copy the way search asks for it. The title comparison also tries the simplified title, held to the same match test as any title (substring or the existing similarity threshold), so a tag carrying the plain title matches a catalog title decorated with a trailing remaster, edit or version descriptor, while a tail that belongs to the title itself ("My Version of You", "Mix Tape", a parenthesised subtitle) still has to match in full. The performer check compares the first credited artist on both sides. Nothing else about the judge moves: the audio must still be real, at or above the 192 kbps floor, in an accepted format and container, and within 5.5 seconds of the expected duration, which is what keeps a different cut out (the full-length "2000 Blacks Got to Be Free" still fails against the Edit's duration), and the strict identity path for replacing a copy is untouched.
+
+Because there is one definition of a verified copy, this applies everywhere `judge()` is called, not only in the download pipeline: the library scan, the coverage report and media reconciliation re-judge existing files by the same comparison. That breadth is deliberate. A library file tagged with the plain title was the same song the day before this record; the coverage report now says so too, instead of the scan and the download gate disagreeing about one file.
+
+So that search and verification can never drift apart again, `simplify_title` and `first_artist` now live in `system.normalize`, the one normalization module both sides already shared, and the engine contract imports them from there.
+
+A consequence worth naming: a verified blob already in the media library can now be adopted as a catalog record's copy and land through the requests worker's existing owned-audio path, with no new peer search, whenever it passes the same judge a fresh download would face.
