@@ -60,6 +60,10 @@ export const canRetryRequest = (state: RequestState) =>
   ["queued_search", "queued_copy", "retry_search", "retry_copy", "no_matches", "unavailable", "search_failed", "verification_failed"].includes(state);
 export const canChooseFormat = (state: RequestState) =>
   ["choose_format", "choose_copy", "copy_unavailable", "no_matches", "search_failed", "verification_failed"].includes(state);
+export const canBulkRetry = (state: RequestState) =>
+  ["no_matches", "search_failed", "verification_failed", "copy_missing"].includes(state);
+export const canBulkFormat = (state: RequestState) =>
+  ["choose_format", "no_matches", "search_failed", "verification_failed"].includes(state);
 export const canChangeRecording = (state: RequestState) => canChooseFormat(state) ||
   ["queued_search", "queued_copy", "retry_search", "retry_copy"].includes(state);
 export const requestNeedsAttention = (state: RequestState) => canChooseFormat(state) || state === "copy_missing";

@@ -231,7 +231,7 @@ export class RequestsSlice {
   }
 
   async retryRequest(id: number, searchTitle?: string, revision?: number,
-    options?: { restoreMissing: boolean; onError?: (message: string) => void }) {
+    options?: { restoreMissing: boolean; onError?: (message: string) => void; quiet?: boolean }) {
     try {
       const result = await postJson<{ status: string; request?: RequestRow }>("/api/requests/retry", {
         request_id: id,
@@ -240,8 +240,10 @@ export class RequestsSlice {
         restore_missing: options?.restoreMissing || undefined,
       });
       if (result.request) this.applyRequest(result.request);
-      notify(result.status);
-      await this.loadRequests();
+      if (!options?.quiet) {
+        notify(result.status);
+        await this.loadRequests();
+      }
       return true;
     } catch (error) {
       if (options?.onError) {
