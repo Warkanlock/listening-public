@@ -24,6 +24,7 @@ import secrets
 import shutil
 import socket
 import sqlite3
+import queue
 import subprocess
 import sys
 import threading
@@ -242,6 +243,55 @@ def import_lists(incoming, on_conflict):
             if Path(name).suffix.casefold() != ".xspf":
                 canonicalize_source(folder / name)
         return names, conflicts
+
+
+def publish_radio_list(filename, content, stem):
+    """Publish one song radio list off the request path.
+
+    Publishing reconciles every list document in the library (the
+    collection projection), which takes tens of seconds on a large
+    catalog, so the radio endpoint hands the write to a thread and
+    answers at once. The maintenance watchdog then adopts the list
+    and the client opens the radio when it appears.
+    """
+    try:
+        import_lists([(filename, content)], "replace")
+    except Exception as error:
+        RADIO_LOGGER.warning("song radio publish failed: %s", error)
+    finally:
+        with RADIO_PUBLISHING_LOCK:
+            entry = RADIO_PUBLISHING.get(stem)
+            if entry is not None:
+                if entry[1] > 1:
+                    RADIO_PUBLISHING[stem] = (entry[0], entry[1] - 1)
+                else:
+                    RADIO_PUBLISHING.pop(stem, None)
+        MAINTENANCE_WAKE.set()
+
+
+def _radio_publish_worker():
+    while True:
+        filename, content, stem = _RADIO_PUBLISH_QUEUE.get()
+        publish_radio_list(filename, content, stem)
+
+
+def queue_radio_publish(filename, content, stem, title):
+    """Register and enqueue one song radio publish.
+
+    Publishes run on a single worker in start order, so a restarted
+    radio's newer selection can never land before the older one it
+    replaces, and the in-flight registry covers the whole window
+    until the file lands.
+    """
+    global _RADIO_PUBLISH_WORKER
+    with RADIO_PUBLISHING_LOCK:
+        entry = RADIO_PUBLISHING.get(stem)
+        RADIO_PUBLISHING[stem] = (title, (entry[1] if entry else 0) + 1)
+        if _RADIO_PUBLISH_WORKER is None:
+            _RADIO_PUBLISH_WORKER = threading.Thread(
+                target=_radio_publish_worker, daemon=True, name="song-radio-publish")
+            _RADIO_PUBLISH_WORKER.start()
+    _RADIO_PUBLISH_QUEUE.put((filename, content, stem))
 
 
 def publish_adapter_edits():
@@ -796,6 +846,14 @@ def _watchdog_pass():
 # loop, read by activity_snapshot(). The empty form is "healthy".
 WATCHDOG_HEALTH = {"last_error": "", "last_error_at": 0.0, "failures": 0}
 WATCHDOG_LOGGER = logging.getLogger("listening.watchdog")
+RADIO_LOGGER = logging.getLogger("listening.radio")
+# Song radio publishes in flight: stem -> (title, count). The
+# collision guard in playlist_radio consults it alongside the files
+# on disk, because a publishing radio's file has not landed yet.
+RADIO_PUBLISHING = {}
+RADIO_PUBLISHING_LOCK = threading.Lock()
+_RADIO_PUBLISH_QUEUE = queue.Queue()
+_RADIO_PUBLISH_WORKER = None
 _WATCHDOG_LOG_INTERVAL = 60.0
 _WATCHDOG_LOG_STATE = {"last_at": 0.0, "suppressed": 0}
 
@@ -4267,21 +4325,25 @@ class Handler(BaseHTTPRequestHandler):
         # already carrying another song's radio keeps it, and this
         # seed's radio takes a stem keyed by its own track index.
         existing = folder / f"{stem}.xspf"
-        if existing.exists() and playlist_title(existing) not in ("", title):
+        with RADIO_PUBLISHING_LOCK:
+            inflight = RADIO_PUBLISHING.get(stem)
+        taken = (existing.exists() and playlist_title(existing) not in ("", title)) or (
+            inflight is not None and inflight[0] != title)
+        if taken:
             stem = f"{stem}_{track_id}"
         filename = f"{stem}.xspf"
         rows = [dict(record, identifier=record.get("uri", ""),
                      duration_ms=round(float(record["length"] or 0) * 1000))
                 for record in selection]
-        names, _conflicts = import_lists([(filename, write_xspf(title, rows, ""))], "replace")
-        playlist = Path(names[0]).stem
-        # The click never waits for a library build: on a large
-        # catalog the build takes tens of seconds. The maintenance
-        # watchdog adopts the written list within seconds and the
-        # client waits for the playlist to appear in its overview.
-        # A re-started radio is already in the catalog, so its key
-        # is usable at once.
-        MAINTENANCE_WAKE.set()
+        playlist = stem
+        # The click never waits for the library: publishing the list
+        # reconciles every list document, and adopting it takes a
+        # full build, each tens of seconds on a large catalog. The
+        # publish runs on a worker, the maintenance watchdog adopts
+        # the list, and the client waits for the playlist to appear
+        # in its overview. A re-started radio is already in the
+        # catalog, so its key is usable at once.
+        queue_radio_publish(filename, write_xspf(title, rows, ""), stem, title)
         synced = playlist in catalog.playlists
         return self.json_response({"playlist": playlist, "name": title,
                                    "tracks": len(selection), "ready": ready,
