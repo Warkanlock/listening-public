@@ -183,6 +183,17 @@ export function Player() {
           </button>
         ) : null}
         {track && <FavoriteButton className="player-info" track={track} />}
+        {track && typeof track.id === "number" ? (
+          <button
+            className="player-info"
+            type="button"
+            aria-label="Start radio"
+            title="Start radio from this song"
+            onClick={() => void store.browsingSlice.startRadio(track.id as number)}
+          >
+            <RoomIcon name="radio" />
+          </button>
+        ) : null}
         {track && store.settings?.desktop_player_available ? (
           <button
             className="player-info"

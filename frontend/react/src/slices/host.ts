@@ -9,6 +9,7 @@ import type { View } from "../store";
 export interface SliceHost {
   bump(): void;
   readonly view: View;
+  readonly overviewPlaylistIds: readonly string[];
   readonly deviceName: string;
   readonly playbackPresenceActive: boolean;
   readonly playbackOutputHeaders: Record<string, string>;
