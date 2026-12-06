@@ -146,7 +146,9 @@ class SongRadioEndpointTests(unittest.TestCase):
         self.assertEqual(data["tracks"], 5)
         written = self.lists / f"{data['playlist']}.xspf"
         self.assertTrue(written.exists())
-        server.catalog.refresh()
+        # The endpoint does not refresh inline; the maintenance
+        # watchdog's build adopts the list. Simulate that build.
+        server.refresh_library(force=True)
         indices = server.catalog.playlists[data["playlist"]]
         titles = [server.catalog.records[index - 1]["title"] for index in indices]
         self.assertEqual(titles[0], "Seed Song")
@@ -166,6 +168,20 @@ class SongRadioEndpointTests(unittest.TestCase):
         status, again = self.post_radio({"track_id": self.seed["index"]})
         self.assertEqual(status, 200)
         self.assertEqual(again["playlist"], first["playlist"])
+
+    def test_radio_reports_not_synced_until_the_library_adopts_it(self):
+        # The endpoint answers as soon as the list is written; the
+        # library build that adopts it runs outside the request (the
+        # maintenance watchdog in production), so a new radio reports
+        # synced False and a re-started one, already in the catalog,
+        # reports True.
+        status, data = self.post_radio({"track_id": self.seed["index"]})
+        self.assertEqual(status, 200)
+        self.assertFalse(data["synced"])
+        server.refresh_library(force=True)
+        status, again = self.post_radio({"track_id": self.seed["index"]})
+        self.assertEqual(status, 200)
+        self.assertTrue(again["synced"])
 
     def test_radio_rejects_an_unknown_song(self):
         status, _data = self.post_radio({"track_id": 99999})

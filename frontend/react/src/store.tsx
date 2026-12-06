@@ -328,6 +328,7 @@ export class Store implements SliceHost {
   set settingsTab(value: string) { this.settingsSlice.settingsTab = value; }
   get deviceName(): string { return this.settingsSlice.deviceName; }
   set deviceName(value: string) { this.settingsSlice.deviceName = value; }
+  get overviewPlaylistIds(): string[] { return this.overview?.playlists.map((item) => item.id) ?? []; }
   topbarFailed = false;
   get requestingIds(): Set<number> { return this.browsingSlice.requestingIds; }
   set requestingIds(value: Set<number>) { this.browsingSlice.requestingIds = value; }

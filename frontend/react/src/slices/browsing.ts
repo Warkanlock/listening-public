@@ -15,6 +15,8 @@ import { notify } from "../toasts";
 import { isDestinationFilter, type TrackFilter, type View } from "../store";
 import { errorMessage, type SliceHost } from "./host";
 
+type SongRadioResult = { playlist: string; name: string; tracks: number; ready: number; synced: boolean };
+
 // Browsing (plan 056): the current view and playlist, the
 // tracks table and its paging, the search text and genre tags,
 // the Explore cluster, the shelf's expansion and merge mode,
@@ -57,6 +59,7 @@ export class BrowsingSlice {
   retryingVisible = false;
   searchingPlaylist: string | null = null;
   startingRadio: number | null = null;
+  private radioWaitToken = 0;
 
   private loadSeq = 0;
   private loadedTrackScope: string | null = null;
@@ -396,20 +399,24 @@ export class BrowsingSlice {
     }
   }
 
-  async startRadio(track: Track) {
+  async startRadio(trackId: number) {
     if (this.startingRadio !== null) return;
-    this.startingRadio = track.id;
+    this.startingRadio = trackId;
+    const token = ++this.radioWaitToken;
     this.host.bump();
     try {
-      const result = await postJson<{ playlist: string; name: string; tracks: number; ready: number; synced: boolean }>(
-        "/api/playlists/radio", { track_id: track.id });
-      await this.host.refreshOverview().catch(() => {});
+      const result = await postJson<SongRadioResult>(
+        "/api/playlists/radio", { track_id: trackId });
       if (result.synced) {
-        this.setView("all", result.playlist);
-        if (result.ready > 0) void this.host.sendSession("play_available", { playlist: result.playlist });
-        notify(`${result.name}: ${result.ready} of ${result.tracks} songs ready to play`);
+        await this.openRadio(result);
       } else {
-        notify(`${result.name} is saved and will appear once the current library job finishes`);
+        // The endpoint answers as soon as the list is written; the
+        // library build that adopts it takes tens of seconds on a
+        // large catalog, so wait for the playlist to appear in the
+        // overview and open it then. A newer radio start supersedes
+        // this wait.
+        notify(`Building ${result.name}. It opens as soon as the library catches up`);
+        void this.openRadioWhenReady(result, token);
       }
     } catch (error) {
       notify(errorMessage(error, "Couldn’t build the song radio"));
@@ -417,6 +424,29 @@ export class BrowsingSlice {
       this.startingRadio = null;
       this.host.bump();
     }
+  }
+
+  private async openRadio(result: SongRadioResult) {
+    await this.host.refreshOverview().catch(() => {});
+    this.setView("all", result.playlist);
+    if (result.ready > 0) void this.host.sendSession("play_available", { playlist: result.playlist });
+    notify(result.ready > 0
+      ? `${result.name}: ${result.ready} of ${result.tracks} songs ready to play`
+      : `${result.name}: no copies yet. Use Find all copies in the playlist to fetch them`);
+  }
+
+  private async openRadioWhenReady(result: SongRadioResult, token: number) {
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      if (this.radioWaitToken !== token) return;
+      await this.host.refreshOverview().catch(() => {});
+      if (this.radioWaitToken !== token) return;
+      if (this.host.overviewPlaylistIds.includes(result.playlist)) {
+        await this.openRadio(result);
+        return;
+      }
+    }
+    notify(`${result.name} is saved in your playlists. The library is still catching up`);
   }
 
   async findPlaylistCopies(playlist: string) {

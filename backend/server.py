@@ -4274,10 +4274,16 @@ class Handler(BaseHTTPRequestHandler):
                      duration_ms=round(float(record["length"] or 0) * 1000))
                 for record in selection]
         names, _conflicts = import_lists([(filename, write_xspf(title, rows, ""))], "replace")
-        synced = not worker_running("downloads") and not worker_running("requests")
-        if synced:
-            refresh_library(force=True)
-        return self.json_response({"playlist": Path(names[0]).stem, "name": title,
+        playlist = Path(names[0]).stem
+        # The click never waits for a library build: on a large
+        # catalog the build takes tens of seconds. The maintenance
+        # watchdog adopts the written list within seconds and the
+        # client waits for the playlist to appear in its overview.
+        # A re-started radio is already in the catalog, so its key
+        # is usable at once.
+        MAINTENANCE_WAKE.set()
+        synced = playlist in catalog.playlists
+        return self.json_response({"playlist": playlist, "name": title,
                                    "tracks": len(selection), "ready": ready,
                                    "synced": synced, "status": "Song radio ready"})
 
