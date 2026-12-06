@@ -33,6 +33,7 @@ function TrackRow({ track }: { track: Track }) {
       void store.sendSession("play_next", { track_id: track.id }, "Playing next");
     else if (value === "enqueue")
       void store.sendSession("enqueue", { track_id: track.id }, "Added to queue");
+    else if (value === "start_radio") void store.browsingSlice.startRadio(track);
     else if (value === "open") void store.openRoomPlayer(track.id, menuTrigger.current, store.playlist);
     else if (value === "desktop") void store.openSource(track.id);
     else if (value === "add_playlist") composer.open({ song: { title: track.title, artist: track.artist, album: track.album, track_id: track.id, track: track.spotify_url } });
@@ -101,6 +102,7 @@ function TrackRow({ track }: { track: Track }) {
               <>
                 <MenuItem value="play_next">Play next</MenuItem>
                 <MenuItem value="enqueue">Add to queue</MenuItem>
+                <MenuItem value="start_radio">Start radio</MenuItem>
                 <MenuItem value="open">Open in room player</MenuItem>
                 {!store.member && isHost(store.settings) && <MenuItem value="replace_copy">Replace copy</MenuItem>}
                 {store.settings?.desktop_player_available && <MenuItem value="desktop">Open in server’s desktop music app</MenuItem>}

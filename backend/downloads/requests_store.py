@@ -288,10 +288,17 @@ class RequestsStore:
                 row = conn.execute("SELECT * FROM requests WHERE id=?", (previous["id"],)).fetchone()
                 return decode_request_row(row), True
         status = "waiting_format" if individual else "queued"
+        # A batch request searches every supported format from the
+        # start (the owner's standing default): stored as any_lossless
+        # with broad_revision bound to the fresh row's format_revision,
+        # the same representation confirm_format writes for the
+        # picker's any_format choice, so older rooms read it as the
+        # narrower lossless request.
         cursor = conn.execute(
-            "INSERT INTO requests (track_index,artist,title,album,length,search_title,status,requested_format,musicbrainz_id,version,performance) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?)", (index, artist, title, album, length, search_title,
-                                         status, None if individual else "any_lossless", musicbrainz_id, version, performance))
+            "INSERT INTO requests (track_index,artist,title,album,length,search_title,status,requested_format,format_revision,broad_revision,musicbrainz_id,version,performance) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", (index, artist, title, album, length, search_title,
+                                         status, None if individual else "any_lossless", 0,
+                                         None if individual else 0, musicbrainz_id, version, performance))
         row = conn.execute("SELECT * FROM requests WHERE id=?", (cursor.lastrowid,)).fetchone()
         return decode_request_row(row), True
 

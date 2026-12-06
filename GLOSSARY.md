@@ -36,6 +36,10 @@ _Avoid_: smoke test, sanity check
 Per-device background listening from verified library songs, live streams, generated noise, or a saved YouTube mix. Signed-in web clients can resume the same selection on another device. Radio leaves the room catalog and shared song queue untouched.
 _Avoid_: streaming, web radio
 
+**Song radio**:
+A generated playlist of catalog songs similar to one seed song, named "<Seed title> · Radio". It is a normal portable list in every respect: it plays through the shared session, and its songs without copies are found through the playlist's Find copies action. Starting a song radio for the same song again replaces the list with a fresh selection.
+_Avoid_: station (for this), Radio (for this)
+
 **Station**:
 A named source in Radio. A station can shuffle a library genre or play a live stream, generated noise, or a saved mix.
 _Avoid_: channel, genre (as the name of the thing itself), playlist
