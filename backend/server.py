@@ -37,7 +37,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from catalog import audio_resolution, compact_audio, hiking, offline_replica, owned_music
+from catalog import audio_resolution, compact_audio, hiking, offline_replica, owned_music, song_radio
 from catalog.audio_store import MediaStore, blob_key, is_blob_ref
 from catalog.catalog import Catalog, CatalogPaths, spotify_share_url
 from catalog.media_access import MediaAccess
@@ -1500,7 +1500,7 @@ OWNER_POST = {"/api/music/import-purchase", "/api/settings", "/api/sources", "/a
 POST_ROUTES = MEMBER_POST | OWNER_POST | {
     weekly_discovery.PATH, "/api/radio/somafm", "/api/extensions", "/api/discovery/sources", "/api/replica/original", "/api/replica/listens",
     "/api/requests", "/api/requests/format", "/api/requests/copies", "/api/requests/stop-search", "/api/requests/retry",
-    "/api/requests/batch", "/api/stations", "/api/sync", "/api/announcements", "/api/playlists/add-song",
+    "/api/requests/batch", "/api/stations", "/api/sync", "/api/announcements", "/api/playlists/add-song", "/api/playlists/radio",
     "/api/discovery/import",
 }
 MEMBER_TRACK_URL = re.compile(r"/api/(audio|metadata|lyrics)/([1-9][0-9]{0,9})")
@@ -4111,6 +4111,12 @@ class Handler(BaseHTTPRequestHandler):
                     return self.playlist_merge(body)
             except (ValueError, OSError, RuntimeError, sqlite3.Error, subprocess.TimeoutExpired, csv.Error) as error:
                 return self.error_json(str(error)[:300])
+        if self.path == "/api/playlists/radio":
+            try:
+                with PLAYLIST_EDIT_LOCK:
+                    return self.playlist_radio(body)
+            except (ValueError, OSError, RuntimeError, sqlite3.Error, subprocess.TimeoutExpired) as error:
+                return self.error_json(str(error)[:300])
         index = body.get("track_id")
         recording_id = body.get("musicbrainz_id", "")
         exact_recording = body.get("exact_recording") is True
@@ -4228,6 +4234,52 @@ class Handler(BaseHTTPRequestHandler):
                     MAINTENANCE_WAKE.set()
                     message += " The song is saved. A library refresh is pending."
             return {"message": message}
+
+    def playlist_radio(self, body):
+        """POST /api/playlists/radio: build (or rebuild) a portable
+        playlist of catalog songs similar to one seed song, selected by
+        catalog.song_radio and written through the same import
+        machinery as playlist_merge (plan 046), so the radio is a
+        normal list: it plays like any playlist and its missing songs
+        are covered by the playlist's Find copies action. Starting a
+        radio for the same song again replaces the list with a fresh
+        selection."""
+        if not isinstance(body, dict):
+            raise ValueError("Choose a song to start a radio from.")
+        track_id = body.get("track_id")
+        if type(track_id) is not int:
+            raise ValueError("Choose a song to start a radio from.")
+        seed = catalog.active_record_at(track_id)
+        if seed is None:
+            raise ValueError("That song is no longer in the library.")
+
+        def playable(record):
+            return catalog.status_of(record["index"]) == "verified"
+
+        selection = song_radio.select_radio_tracks(
+            catalog.records, seed, catalog.genre_canonical, playable)
+        ready = sum(1 for record in selection if playable(record))
+        title = f"{seed['title']} · Radio"
+        stem = re.sub(r"[^\w-]+", "_", title, flags=re.UNICODE).strip("_")[:55] or "radio"
+        folder = source_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        # Two different songs can sanitize to the same stem; a stem
+        # already carrying another song's radio keeps it, and this
+        # seed's radio takes a stem keyed by its own track index.
+        existing = folder / f"{stem}.xspf"
+        if existing.exists() and playlist_title(existing) not in ("", title):
+            stem = f"{stem}_{track_id}"
+        filename = f"{stem}.xspf"
+        rows = [dict(record, identifier=record.get("uri", ""),
+                     duration_ms=round(float(record["length"] or 0) * 1000))
+                for record in selection]
+        names, _conflicts = import_lists([(filename, write_xspf(title, rows, ""))], "replace")
+        synced = not worker_running("downloads") and not worker_running("requests")
+        if synced:
+            refresh_library(force=True)
+        return self.json_response({"playlist": Path(names[0]).stem, "name": title,
+                                   "tracks": len(selection), "ready": ready,
+                                   "synced": synced, "status": "Song radio ready"})
 
     def playlist_merge(self, body):
         """POST /api/playlists/merge (plan 046): union playlists into

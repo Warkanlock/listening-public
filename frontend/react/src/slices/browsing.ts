@@ -56,6 +56,7 @@ export class BrowsingSlice {
   requestingIds = new Set<number>();
   retryingVisible = false;
   searchingPlaylist: string | null = null;
+  startingRadio: number | null = null;
 
   private loadSeq = 0;
   private loadedTrackScope: string | null = null;
@@ -391,6 +392,29 @@ export class BrowsingSlice {
       notify(errorMessage(error, "Request failed"));
     } finally {
       this.retryingVisible = false;
+      this.host.bump();
+    }
+  }
+
+  async startRadio(track: Track) {
+    if (this.startingRadio !== null) return;
+    this.startingRadio = track.id;
+    this.host.bump();
+    try {
+      const result = await postJson<{ playlist: string; name: string; tracks: number; ready: number; synced: boolean }>(
+        "/api/playlists/radio", { track_id: track.id });
+      await this.host.refreshOverview().catch(() => {});
+      if (result.synced) {
+        this.setView("all", result.playlist);
+        if (result.ready > 0) void this.host.sendSession("play_available", { playlist: result.playlist });
+        notify(`${result.name}: ${result.ready} of ${result.tracks} songs ready to play`);
+      } else {
+        notify(`${result.name} is saved and will appear once the current library job finishes`);
+      }
+    } catch (error) {
+      notify(errorMessage(error, "Couldn’t build the song radio"));
+    } finally {
+      this.startingRadio = null;
       this.host.bump();
     }
   }
