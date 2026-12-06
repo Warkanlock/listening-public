@@ -4,6 +4,7 @@ import random
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -130,6 +131,16 @@ class SongRadioEndpointTests(unittest.TestCase):
         self.port = self.httpd.server_address[1]
         self.seed = next(row for row in server.catalog.records if row["title"] == "Seed Song")
 
+    def wait_for_file(self, path):
+        # The endpoint publishes the list on a thread (publishing
+        # reconciles the whole library in production), so the file
+        # lands shortly after the response, not inside it.
+        for _ in range(200):
+            if path.exists():
+                return
+            time.sleep(0.05)
+        self.fail(f"{path} was not published")
+
     def post_radio(self, body):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
         connection.request("POST", "/api/playlists/radio", json.dumps(body),
@@ -145,7 +156,7 @@ class SongRadioEndpointTests(unittest.TestCase):
         self.assertEqual(data["name"], "Seed Song · Radio")
         self.assertEqual(data["tracks"], 5)
         written = self.lists / f"{data['playlist']}.xspf"
-        self.assertTrue(written.exists())
+        self.wait_for_file(written)
         # The endpoint does not refresh inline; the maintenance
         # watchdog's build adopts the list. Simulate that build.
         server.refresh_library(force=True)
@@ -158,12 +169,14 @@ class SongRadioEndpointTests(unittest.TestCase):
     def test_colliding_seed_titles_get_separate_radios(self):
         status, first = self.post_radio({"track_id": self.seed["index"]})
         self.assertEqual(status, 200)
+        # The collision guard reads the first radio's file, so it
+        # must be published before the second seed starts.
+        self.wait_for_file(self.lists / f"{first['playlist']}.xspf")
         other = next(row for row in server.catalog.records if row["title"] == "Seed Song!")
         status, second = self.post_radio({"track_id": other["index"]})
         self.assertEqual(status, 200)
         self.assertNotEqual(first["playlist"], second["playlist"])
-        self.assertTrue((self.lists / f"{first['playlist']}.xspf").exists())
-        self.assertTrue((self.lists / f"{second['playlist']}.xspf").exists())
+        self.wait_for_file(self.lists / f"{second['playlist']}.xspf")
         # Re-starting the first seed still lands on its own radio.
         status, again = self.post_radio({"track_id": self.seed["index"]})
         self.assertEqual(status, 200)
@@ -178,10 +191,21 @@ class SongRadioEndpointTests(unittest.TestCase):
         status, data = self.post_radio({"track_id": self.seed["index"]})
         self.assertEqual(status, 200)
         self.assertFalse(data["synced"])
+        self.wait_for_file(self.lists / f"{data['playlist']}.xspf")
         server.refresh_library(force=True)
         status, again = self.post_radio({"track_id": self.seed["index"]})
         self.assertEqual(status, 200)
         self.assertTrue(again["synced"])
+
+    def test_radio_avoids_a_stem_with_a_publish_in_flight(self):
+        # A colliding seed whose radio is still publishing (its file
+        # has not landed yet) diverts the new radio to its own stem.
+        server.RADIO_PUBLISHING["Seed_Song_Radio"] = ("Seed Song! · Radio", 1)
+        self.addCleanup(server.RADIO_PUBLISHING.pop, "Seed_Song_Radio", None)
+        status, data = self.post_radio({"track_id": self.seed["index"]})
+        self.assertEqual(status, 200)
+        self.assertEqual(data["playlist"], f"Seed_Song_Radio_{self.seed['index']}")
+        self.wait_for_file(self.lists / f"{data['playlist']}.xspf")
 
     def test_radio_rejects_an_unknown_song(self):
         status, _data = self.post_radio({"track_id": 99999})
